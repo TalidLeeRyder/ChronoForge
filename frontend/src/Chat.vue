@@ -1,0 +1,518 @@
+<script setup lang="ts">
+import { ref, onMounted, onUnmounted, nextTick, computed } from "vue";
+import {
+  ArrowUp,
+  Activity,
+  FileText,
+  BookOpen,
+  Layers3,
+  FlaskConical,
+  Square,
+  Check,
+  ChevronDown,
+  NotebookPen,
+  PanelRight,
+  Library,
+} from "lucide-vue-next";
+import {
+  api,
+  root,
+  markdown,
+  report,
+  modes,
+  statuses,
+  sample,
+  type Project,
+  type Paper,
+  type Room,
+  type Run,
+  type EventRow,
+  type Chunk,
+} from "./api";
+const props = defineProps<{
+  project: Project;
+  session: string;
+  papers: Paper[];
+}>();
+const selected = defineModel<string[]>("selected", { required: true });
+const emit = defineEmits<{ opened: [id: string]; refresh: [] }>();
+const includeHistory = ref(false);
+const q = ref(""),
+  mode = ref("auto"),
+  live = ref(false),
+  busy = ref(false),
+  open = ref(false),
+  show = ref(false),
+  remember = ref(""),
+  scope = ref(false);
+const room = ref<Room>(),
+  run = ref<Run>(),
+  feed = ref<HTMLElement>(),
+  focus = ref<Chunk>();
+let source: EventSource | undefined,
+  disposed = false,
+  retries = 0,
+  timer: number | undefined;
+const last = () =>
+  nextTick(() => {
+    if (feed.value) feed.value.scrollTop = feed.value.scrollHeight;
+  });
+const active = computed(() =>
+  ["running", "queued", "waiting_approval"].includes(run.value?.status ?? ""),
+);
+const failure = computed(() => {
+  const detail = run.value?.events.find(
+    (e) => e.type === "run.failed",
+  )?.payload;
+  if (detail?.hint) return detail.hint + "（HTTP " + detail.status + "）";
+  if (detail?.error === "HTTPStatusError")
+    return "在线服务返回错误。请检查 API 密钥与模型配置，或取消「在线」使用本地检索。";
+  return "运行失败，请打开研究记录查看失败步骤。";
+});
+const pending = computed(() => active.value || busy.value);
+const nodes: Record<string, string> = {
+  plan: "路由与计划",
+  read: "原文检索",
+  validate: "证据核验",
+  write: "整理回答",
+  approve: "确认研究记忆",
+  search_papers: "检索论文",
+  literature_compare: "跨篇比较",
+};
+const labels: Record<string, string> = {
+  "run.queued": "已排队",
+  "run.running": "开始运行",
+  "node.started": "执行中",
+  "node.completed": "完成",
+  "node.failed": "失败",
+  "tool.denied": "拒绝",
+  "tool.succeeded": "成功",
+  "tool.failed": "失败",
+  "tool.started": "开始调用",
+  "run.succeeded": "运行完成",
+  "model.completed": "模型返回",
+  "model.usage": "Token 用量",
+  "run.failed": "失败",
+  "approval.requested": "待审批",
+  "approval.resolved": "已审批",
+  "artifact.created": "查看检索产物",
+  "skill.loaded": "已加载比较技能",
+  "run.cancelled": "已取消",
+  "run.interrupted": "中断",
+};
+const suggestions = [
+  {
+    icon: BookOpen,
+    title: "核对一项指标",
+    hint: "使用 DLinear 样例演示",
+    text: sample,
+  },
+  {
+    icon: Layers3,
+    title: "比较多篇论文",
+    hint: "对照预测窗口与实验设置",
+    text: "比较所选论文的实验设置、方法和局限。",
+  },
+  {
+    icon: FlaskConical,
+    title: "设计对照实验",
+    hint: "从可验证的假设开始",
+    text: "实验设计：比较固定窗口移动平均和 Repeat 的预测误差。",
+  },
+];
+async function restore() {
+  if (!props.session) return;
+  const result = await api<Room>("/sessions/" + props.session);
+  if (disposed) return;
+  room.value = result;
+  if (result.last_run) await watchRun(result.last_run.id);
+  last();
+}
+onMounted(() => restore().catch(report));
+onUnmounted(() => {
+  disposed = true;
+  source?.close();
+  window.clearTimeout(timer);
+});
+async function watchRun(id: string) {
+  source?.close();
+  const r = await api<Run>("/runs/" + id);
+  if (disposed) return;
+  run.value = r;
+  if (!["running", "queued"].includes(r.status)) {
+    room.value = await api("/sessions/" + props.session);
+    emit("refresh");
+    last();
+    return;
+  }
+  const es = new EventSource(
+    root + "/runs/" + id + "/events?after=" + r.last_seq,
+  );
+  source = es;
+  function resync() {
+    if (disposed || es !== source) return;
+    es.close();
+    if (++retries > 8) {
+      report("连接中断，请刷新页面取回已保存的状态");
+      return;
+    }
+    timer = window.setTimeout(() => watchRun(id).catch(report), 350);
+  }
+  es.onerror = resync;
+  es.addEventListener("stream.reset", resync);
+  for (const kind of [...Object.keys(labels), "model.delta", "answer.final"]) {
+    es.addEventListener(kind, (event) => {
+      if (es !== source || disposed || !run.value) return;
+      const e = JSON.parse((event as MessageEvent).data) as EventRow;
+      const view = run.value;
+      if (e.seq <= view.last_seq) return;
+      if (e.seq !== view.last_seq + 1) {
+        resync();
+        return;
+      }
+      retries = 0;
+      view.last_seq = e.seq;
+      if (kind === "model.delta") view.answer += e.payload.text;
+      else if (kind === "answer.final") {
+        view.answer = e.payload.text;
+        view.sources = e.payload.sources;
+        view.details = e.payload.details;
+      } else view.events.push(e);
+      if (
+        [
+          "run.succeeded",
+          "run.failed",
+          "run.cancelled",
+          "run.interrupted",
+          "approval.requested",
+        ].includes(kind)
+      ) {
+        es.close();
+        source = undefined;
+        watchRun(id).catch(report);
+      }
+      last();
+    });
+  }
+}
+let retryKey = "",
+  retryBody = "";
+async function send() {
+  const text = q.value.trim();
+  if (!text || pending.value) return;
+  busy.value = true;
+  scope.value = false;
+  try {
+    const id =
+      props.session ||
+      (
+        await api("/projects/" + props.project.id + "/sessions", {
+          title: "新会话",
+        })
+      ).id;
+    const body = {
+      question: text,
+      mode: mode.value,
+      paper_ids: selected.value,
+      live: live.value,
+      remember: remember.value,
+      include_history: live.value && includeHistory.value,
+    };
+    if (retryBody !== JSON.stringify(body)) {
+      retryKey = crypto.randomUUID();
+      retryBody = JSON.stringify(body);
+    }
+    const receipt = await api(
+      "/sessions/" + id + "/runs",
+      body,
+      "POST",
+      retryKey,
+    );
+    q.value = "";
+    remember.value = "";
+    open.value = false;
+    retryBody = "";
+    if (!props.session) {
+      emit("opened", id);
+      return;
+    }
+    room.value = await api("/sessions/" + id);
+    await watchRun(receipt.run_id);
+    last();
+  } catch (e) {
+    report(e);
+  } finally {
+    busy.value = false;
+  }
+}
+async function action(decision: string) {
+  if (!run.value) return;
+  const id = run.value.run_id;
+  try {
+    await api(
+      ["recover", "cancel"].includes(decision)
+        ? "/runs/" + id + "/" + decision
+        : "/approvals/" + id + "/decision",
+      decision === "cancel" || decision === "recover" ? {} : { decision },
+    );
+    await watchRun(id);
+  } catch (e) {
+    report(e);
+  }
+}
+function view(b: Chunk) {
+  focus.value = b;
+  show.value = true;
+}
+function suggest(i: number) {
+  if (i === 0) selected.value = [];
+  if (i === 1 && !selected.value.length) {
+    scope.value = true;
+    return;
+  }
+  mode.value = ["auto", "cross_paper_synthesis", "experiment_design"][i];
+  q.value = suggestions[i].text;
+}
+</script>
+<template>
+  <div class="chat">
+    <section class="conversation">
+      <div class="chat-head">
+        <strong>{{ room?.title ?? "新会话" }}</strong><button
+          @click="show = !show"
+          title="查看执行记录"
+        >
+          <PanelRight /> 研究记录
+        </button>
+      </div>
+      <div class="feed" ref="feed">
+        <section v-if="!room?.messages.length" class="empty">
+          <div class="emblem"><Activity /></div>
+          <p class="eyebrow">RESEARCH DESK</p>
+          <h1>今天想研究什么？</h1>
+          <p class="muted">从论文中的一个数字、一组对比或一个新假设开始。</p>
+          <div class="ideas">
+            <button
+              v-for="(item, i) in suggestions"
+              :key="item.title"
+              @click="suggest(i)"
+            >
+              <component :is="item.icon" /><strong>{{ item.title }}</strong
+              ><span>{{ item.hint }}</span>
+            </button>
+          </div>
+        </section>
+        <div class="thread" v-else>
+          <article v-for="m in room.messages" :key="m.id" :class="m.role">
+            <small v-if="m.role === 'assistant'"
+              ><Activity /> ChronoForge</small
+            >
+            <div
+              v-if="m.role === 'assistant'"
+              class="prose"
+              v-html="markdown(m.content)"
+            ></div>
+            <div v-else>{{ m.content }}</div>
+            <button
+              v-for="(b, i) in m.sources"
+              :key="b.id"
+              class="citation"
+              @click="view(b)"
+            >
+              [{{ i + 1 }}] {{ b.title }} · 第 {{ b.page }} 页
+            </button>
+          </article>
+          <article v-if="run && active" class="prose">
+            <small><Activity />{{ statuses[run.status] }}</small>
+            <div v-html="markdown(run.answer)"></div>
+          </article>
+          <div v-if="run?.approval" class="card">
+            <strong>将这项决定写入研究记忆？</strong>
+            <p>{{ run.approval }}</p>
+            <div class="actions">
+              <button @click="action('rejected')">拒绝</button
+              ><button class="primary" @click="action('approved')">
+                确认保存
+              </button>
+            </div>
+          </div>
+          <p class="danger" v-if="run?.status === 'failed'">
+            {{ failure }}
+          </p>
+          <button
+            v-if="run?.status === 'interrupted'"
+            @click="action('recover')"
+          >
+            从检查点恢复
+          </button>
+        </div>
+      </div>
+      <div class="compose-wrap">
+        <form class="compose" @submit.prevent="send">
+          <div v-if="scope" class="popup">
+            <span v-if="!papers.length"
+              >暂无已发布的论文，请先上传 PDF 并确认发布。</span
+            ><strong v-else>本轮允许检索的论文</strong
+            ><label class="check" v-for="b in papers" :key="b.id"
+              ><input type="checkbox" v-model="selected" :value="b.id" />{{
+                b.title
+              }}</label
+            ><RouterLink to="/papers"><Library /> 管理论文库</RouterLink>
+          </div>
+          <input
+            v-if="open"
+            v-model="remember"
+            maxlength="2000"
+            placeholder="本轮结束后待审批的研究决定"
+          />
+          <textarea
+            v-model="q"
+            :disabled="pending"
+            rows="3"
+            maxlength="3000"
+            placeholder="输入研究问题，或选择上方示例…"
+            @keydown.enter.exact="
+              (e) => {
+                if (!e.isComposing) {
+                  e.preventDefault();
+                  send();
+                }
+              }
+            "
+          ></textarea>
+          <div class="toolbar">
+            <select v-model="mode" aria-label="研究模式">
+              <option v-for="(label, k) in modes" :value="k" :key="k">
+                {{ label }}
+              </option>
+            </select>
+            <button
+              type="button"
+              @click="scope = !scope"
+              :class="{ chosen: selected.length }"
+            >
+              <FileText />{{
+                selected.length ? "论文 " + selected.length : "未选论文"
+              }}
+            </button>
+            <button
+              type="button"
+              title="附加待审批决定"
+              @click="
+                open = !open;
+                if (!open) remember = '';
+              "
+              :class="{ chosen: open }"
+            >
+              <NotebookPen />记忆
+            </button>
+            <label class="check" v-if="project.cloud"
+              ><input type="checkbox" v-model="live" />在线</label
+            >
+            <label v-if="live" class="check"
+              ><input
+                type="checkbox"
+                v-model="includeHistory"
+              />附上历史在线问题</label
+            >
+            <button
+              v-if="active"
+              type="button"
+              class="send"
+              title="取消运行"
+              @click="action('cancel')"
+            >
+              <Square />
+            </button>
+            <button
+              v-else
+              class="send"
+              title="发送"
+              :disabled="!q.trim() || busy"
+            >
+              <ArrowUp />
+            </button>
+          </div>
+        </form>
+        <small
+          >{{ live ? "在线模型可能产生费用" : "本地检索与确定性回放" }} · Enter
+          发送，Shift + Enter 换行</small
+        >
+      </div>
+    </section>
+    <section class="inspector" :class="{ visible: show }">
+      <div class="chat-head">
+        <strong>研究记录</strong
+        ><button
+          @click="
+            show = false;
+            focus = undefined;
+          "
+        >
+          收起
+        </button>
+      </div>
+      <div class="inspect-content">
+        <template v-if="focus"
+          ><h3>{{ focus.title }}</h3>
+          <p class="excerpt">{{ focus.text }}</p>
+          <a
+            class="citation"
+            target="_blank"
+            rel="noopener"
+            :href="root + '/papers/' + focus.paper + '/file#page=' + focus.page"
+            >查看第 {{ focus.page }} 页 ↗</a
+          >
+          <a
+            v-if="focus.bbox"
+            target="_blank"
+            rel="noopener"
+            :href="root + '/chunks/' + focus.id + '/preview'"
+            ><img
+              class="preview"
+              :src="root + '/chunks/' + focus.id + '/preview'"
+              alt="放大原页证据定位" /></a
+          ><button @click="focus = undefined">返回运行详情</button></template
+        >
+        <template v-else-if="run"
+          ><p class="badge">
+            {{ statuses[run.status] }} · {{ modes[run.details.mode ?? "auto"] }}
+          </p>
+          <p v-if="run.details.answer_status === 'partial'" class="danger">
+            证据不完整
+          </p>
+          <p class="muted" v-for="w in run.details.warnings" :key="w">
+            {{ w }}
+          </p>
+          <h3>证据 · {{ run.sources.length }}</h3>
+          <button
+            class="evidence"
+            v-for="b in run.sources"
+            :key="b.id"
+            @click="view(b)"
+          >
+            <strong>{{ b.title }} · p.{{ b.page }}</strong
+            ><span>{{ b.text.slice(0, 140) }}</span>
+          </button>
+          <h3>执行轨迹</h3>
+          <div class="step" v-for="e in run.events" :key="e.seq">
+            <span>{{ e.seq }}</span>
+            <a
+              v-if="e.payload.artifact_id"
+              :href="root + '/artifacts/' + e.payload.artifact_id"
+              target="_blank"
+              >查看检索产物</a
+            >
+            <div v-else>
+              {{ nodes[e.payload.name] || "" }} {{ labels[e.type] || e.type }}
+              {{ e.payload.total_tokens ?? e.payload.error ?? "" }}
+            </div>
+          </div></template
+        >
+        <p v-else class="muted">
+          提交问题后，可在这里查看引用、工具调用和运行状态。
+        </p>
+      </div>
+    </section>
+  </div>
+</template>

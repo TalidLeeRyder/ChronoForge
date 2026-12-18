@@ -1,0 +1,16 @@
+.DS_Store
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.env
+.env.*
+!.env.example
+artifacts/
+/docs/*
+!/docs/ARCHITECTURE.md
+!/docs/IMPLEMENTATION_PLAN.md
+!/docs/REFERENCES.md
+frontend/node_modules/
+frontend/dist/
+.ruff_cache/

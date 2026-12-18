@@ -1,0 +1,27 @@
+{
+  "name": "chronoforge-workbench",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vue-tsc --noEmit && vite build",
+    "dev": "vite",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "vue": "^3.5",
+    "vue-router": "^4",
+    "marked": "^15",
+    "dompurify": "^3",
+    "lucide-vue-next": "^0.468.0"
+  },
+  "devDependencies": {
+    "typescript": "~5.8",
+    "vite": "^6.4",
+    "vue-tsc": "^3",
+    "@vitejs/plugin-vue": "^5.2",
+    "vitest": "^3.2",
+    "jsdom": "^26",
+    "@types/node": "^22",
+    "prettier": "^3"
+  }
+}

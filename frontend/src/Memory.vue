@@ -6,6 +6,8 @@ const props = defineProps<{ project: Project }>();
 const base = "/projects/" + props.project.id;
 const kinds: Record<string, string> = {
   goal: "研究目标",
+  procedure: "有效方法",
+  episode: "研究经历",
   hypothesis: "研究假设",
   conclusion: "结论",
   decision: "研究决策",
@@ -42,6 +44,17 @@ async function work(fn: () => Promise<any>) {
   }
 }
 function create() {
+  if (
+    records.value.some(
+      (m) =>
+        m.state !== "revoked" &&
+        m.kind === kind.value &&
+        m.content === content.value.trim(),
+    )
+  ) {
+    report("同类记忆已存在，请直接修订。");
+    return;
+  }
   work(async () => {
     await api(base + "/memories", { kind: kind.value, content: content.value });
     content.value = "";
@@ -172,8 +185,7 @@ function search() {
         <p>{{ b.text }}</p>
       </div>
       <div v-for="d in docs" :key="d.id" class="row">
-        <strong class="grow">{{ d.title }}</strong
-        >{{ d.count }} 个片段
+        <strong class="grow">{{ d.title }}</strong>{{ d.count }} 个片段
       </div></template
     >
   </section>

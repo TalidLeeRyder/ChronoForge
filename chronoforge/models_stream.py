@@ -8,6 +8,12 @@ import httpx
 from .config import load_model_config
 
 GENERATION_TIMEOUT_SECONDS = 300
+CHAT_OUTPUT_TOKENS = 2048
+PAPER_OUTPUT_TOKENS = 8192
+
+
+class OutputLimitError(ValueError):
+    """模型达到输出上限，已收到的正文可预览，工具调用不可执行。"""
 
 
 class ModelRequestError(Exception):
@@ -31,7 +37,14 @@ class ModelAdapter:
         self.transport = transport
 
     async def astream(
-        self, messages, tools=(), max_tokens=1200, *, read_timeout=GENERATION_TIMEOUT_SECONDS
+        self,
+        messages,
+        tools=(),
+        max_tokens=CHAT_OUTPUT_TOKENS,
+        *,
+        read_timeout=GENERATION_TIMEOUT_SECONDS,
+        tool_choice="required",
+        disable_thinking=False,
     ):
         config = self.config
         # OpenAI 使用新字段，保留第三方兼容接口原有的参数约定。
@@ -46,10 +59,12 @@ class ModelAdapter:
             "stream": True,
             limit_field: max_tokens,
         }
+        if disable_thinking:
+            payload["enable_thinking"] = False
         if tools:
-            payload.update(
-                tools=tools, tool_choice="required", parallel_tool_calls=False
-            )
+            payload.update(tools=tools, tool_choice=tool_choice)
+            if tool_choice == "required":
+                payload["parallel_tool_calls"] = False
         calls = {}
         async with (
             httpx.AsyncClient(
@@ -90,11 +105,13 @@ class ModelAdapter:
                 for choice in part.get("choices", []):
                     if choice.get("index", 0) != 0:
                         continue
-                    if choice.get("finish_reason") in ("length", "content_filter"):
+                    if choice.get("finish_reason") == "content_filter":
                         raise ValueError("模型输出不完整")
                     delta = choice.get("delta") or {}
                     if delta.get("content"):
                         yield "text", delta["content"]
+                    if choice.get("finish_reason") == "length":
+                        raise OutputLimitError("模型达到输出长度上限")
                     for piece in delta.get("tool_calls") or []:
                         call = calls.setdefault(
                             piece["index"],

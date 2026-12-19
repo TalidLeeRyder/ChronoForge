@@ -49,7 +49,7 @@ backup="previous-$(date +%Y%m%d-%H%M%S)"
 mkdir "$backup"
 mv build VERSION compose.yaml "$backup/"
 mv next/build next/VERSION next/compose.yaml .
-cp next/backup.sh next/check_lab.py next/rebuild_vectors.py .
+cp next/backup.sh next/check_lab.py next/check_research.py next/rebuild_vectors.py .
 sed -i "s/^CF_VERSION=.*/CF_VERSION=$(cat VERSION)/" .env
 docker compose config -q
 docker compose build app
@@ -110,3 +110,9 @@ Redis 和 Qdrant 可从持久任务和论文块重建。恢复后检查待处理
 ### 资源观测
 
 2 核服务器在索引、模型冒烟及短时并发演练期间的整机已用内存采样约 1.24–1.59 GiB，已有 swap 占用，不能据此推算长期上限。容器 cgroup 记录 app 峰值约 605 MiB，Worker 峰值约 484 MiB。Worker 上限由 512 调到 640 MiB，app 768 MiB、PG 384 MiB、Qdrant 320 MiB、Redis 128 MiB。未观察到 OOM，未做持续满负载压测。高并发时优先限制单次文件和并发，不宜直接增加 Worker 数量。
+
+## Phase 10 研究验收
+
+保持单个 app、单个 worker。app 通过 CF_RESEARCH_STREAM 消费研究任务。保持旧版镜像、Compose 和数据备份，待排队、执行任务及实验租约均已清空再切换。模型与费率覆盖项见项目根目录 .env.example，通过容器的模型环境文件注入。
+
+在部署目录执行 `docker compose exec -T app python - < check_lab.py`，使用临时 PostgreSQL 库与独立 Redis 流验证研究及实验。4 个客户端共提交 8 个研究任务及重复请求，检查跨账号隔离、自动记忆、MCP 实验读取与幂等性。临时库在脚本退出时销毁。另可显式运行 `docker compose run --rm -T --no-deps app python -u - < check_research.py`，使用临时 SQLite 和合成 PDF 调用真实模型，会消耗在线额度。后者仅验证一个小样本，无法代表多篇论文质量。

@@ -20,7 +20,7 @@ def create_app(db=None):
         try:
             yield
         finally:
-            app.state.dispatcher.pool.shutdown()
+            app.state.dispatcher.close()
             store.engine.dispose()
 
     app = FastAPI(title="ChronoForge", lifespan=lifespan)

@@ -398,7 +398,7 @@ def test_online_history_is_opt_in_and_excludes_private_data(db, monkeypatch):
 
     prompts = []
 
-    async def mock_generate(messages, emit):
+    async def mock_generate(messages, emit, *, max_tokens):
         prompts.append(json.dumps(messages, ensure_ascii=False))
         return "在线答复", []
 
@@ -525,7 +525,7 @@ def test_stream_limit_parameter(host, limit_field):
     def reply(request):
         data = json.loads(request.content)
         assert request.extensions["timeout"]["read"] == 300
-        assert data[limit_field] == 1200
+        assert data[limit_field] == 2048
         assert set(data) & {"max_tokens", "max_completion_tokens"} == {limit_field}
         return httpx.Response(
             200,
@@ -576,7 +576,10 @@ def test_grounding_and_general_chat(db, monkeypatch):
 
     prompts = []
 
-    async def generate(messages, emit):
+    async def generate(messages, emit, *, max_tokens):
+        assert max_tokens == (
+            8192 if "本轮文献片段" in messages[-1]["content"] else 2048
+        )
         prompts.append(messages)
         return (
             "文中见 [1]"
@@ -791,7 +794,7 @@ def test_generation_timeout(monkeypatch):
         class SlowModel:
             config = ModelConfig("test", "dummy", "https://example.invalid")
 
-            async def astream(self, messages, tools):
+            async def astream(self, messages, tools, *, max_tokens):
                 monkeypatch.setattr(loop, "time", lambda: clock() + delay)
                 await asyncio.sleep(0.001)
                 yield "text", "ok"
@@ -802,3 +805,275 @@ def test_generation_timeout(monkeypatch):
     assert asyncio.run(run(299)) == ("ok", [])
     with pytest.raises(TimeoutError):
         asyncio.run(run(301))
+
+
+def test_paper_output_limit_preserves_final_delta():
+    from chronoforge.models_stream import OutputLimitError
+
+    def reply(request):
+        assert json.loads(request.content)["max_tokens"] == 8192
+        return httpx.Response(
+            200,
+            text='data: {"choices":[{"delta":{"content":"末段"},"finish_reason":"length"}]}\n',
+        )
+
+    async def run():
+        adapter = ModelAdapter(
+            ModelConfig("test", "unused", "https://example.invalid"),
+            httpx.MockTransport(reply),
+        )
+        parts = []
+        with pytest.raises(OutputLimitError):
+            async for item in adapter.astream([], max_tokens=8192):
+                parts.append(item)
+        assert parts == [("text", "末段")]
+
+    asyncio.run(run())
+
+
+def test_autonomous_study(db, monkeypatch):
+    from chronoforge.experiments import durable as d
+    from chronoforge.experiments.worker import execute
+
+    def consume(response):
+        task = d.claim(db, response.json()["task_id"])
+        d.finish(db, task, execute(db, task))
+
+    with client(db) as c:
+        p, s, _ = register(c)
+        data = "time,value\n" + "".join(f"{i},{i % 7}\n" for i in range(240))
+        res = c.post(f"projects/{p}/datasets", files={"file": ("x.csv", data)})
+        consume(res)
+        did = res.json()["id"]
+        mid = c.post(
+            f"projects/{p}/memories", json=dict(kind="goal", content="私有目标")
+        ).json()["id"]
+        assert (
+            ask(c, s, "清洗方案", mode="autonomous", memory_ids=[mid]).status_code
+            == 404
+        )
+        rid = ask(c, s, "设计清洗方案", mode="autonomous", dataset_id=did).json()[
+            "run_id"
+        ]
+        r = wait(c, rid)
+        assert "待审假设" in r["answer"] and "方法限制" in r["answer"]
+        assert not c.get(f"projects/{p}/lab").json()["plans"]
+        draft = r["details"]["draft"]
+        assert draft["method"] == "hampel"
+        pid = c.post(f"datasets/{did}/plans", json=draft).json()["id"]
+        consume(c.post(f"plans/{pid}/decision?decision=approve"))
+        state = c.get(f"projects/{p}/lab").json()
+        e = state["experiments"][0]
+        assert e["report"]["detection"]["tp"] + e["report"]["detection"]["fn"] == 4
+        assert set(e["records"]) == {"repaired", "corrupted"}
+        assert c.get(f"plans/{pid}/handoff?format=csv").status_code == 409
+        r = wait(
+            c,
+            ask(
+                c, s, "分析结果", key="review", mode="autonomous", dataset_id=did
+            ).json()["run_id"],
+        )
+        assert e["id"] in r["answer"]
+        register(c)
+        assert ask(c, s, "数据", mode="autonomous", dataset_id=did).status_code == 404
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+def test_supervisor_replan_and_correct(db, monkeypatch, timeout):
+    from types import SimpleNamespace
+
+    from chronoforge.runtime import context, gateway
+
+    monkeypatch.setattr(
+        context, "encoding", lambda: SimpleNamespace(encode_ordinary=list)
+    )
+    monkeypatch.setattr(
+        "chronoforge.graph.supervisor.encoding",
+        lambda: SimpleNamespace(encode_ordinary=list),
+    )
+    calls = []
+
+    async def invoke(stage, messages, emit, tools, limit, seconds):
+        calls.append(stage)
+        if stage == "planner":
+            assert tools and seconds <= 45
+            if timeout:
+                raise TimeoutError()
+            if len(calls) == 3:
+                return "", [{"function": {"name": "finish", "arguments": "{}"}}]
+            return "", [
+                {
+                    "function": {
+                        "name": "read_paper",
+                        "arguments": json.dumps({"paper": 8 if len(calls) == 1 else 1}),
+                    }
+                }
+            ]
+        if stage == "critic":
+            return '{"issues":[]}', []
+        return json.dumps(
+            dict(
+                claims=[
+                    dict(
+                        source=1,
+                        claim="原文",
+                        quote="fake evidence"
+                        if calls.count("writer") == 1
+                        else "forecast",
+                    )
+                ],
+                analysis="核对完成",
+            )
+        ), []
+
+    monkeypatch.setattr(gateway, "invoke", invoke)
+    with client(db) as c:
+        register(c)
+        p = c.post("projects", json={"title": "project", "cloud": True}).json()["id"]
+        s = c.post(f"projects/{p}/sessions", json={"title": "test"}).json()["id"]
+        pid = c.post(
+            f"projects/{p}/papers/stage",
+            files={"file": ("a.pdf", pdf("forecast baseline"))},
+        ).json()["id"]
+        c.post(f"papers/{pid}/publish")
+        r = wait(
+            c,
+            ask(c, s, "概述论文", mode="autonomous", live=True, paper_ids=[pid]).json()[
+                "run_id"
+            ],
+        )
+        assert (
+            r["details"]["verified"]
+            and "fake evidence" not in r["answer"]
+            and "[1]" in r["answer"]
+        )
+        assert calls == ["planner"] * (1 if timeout else 3) + [
+            "writer",
+            "writer",
+            "critic",
+        ]
+        assert any(e["type"] == "agent.replan" for e in r["events"])
+
+
+def test_autonomous_memory_revocation(db, monkeypatch):
+    from types import SimpleNamespace
+
+    from chronoforge.runtime import gateway
+
+    monkeypatch.setattr(
+        "chronoforge.graph.supervisor.encoding",
+        lambda: SimpleNamespace(encode_ordinary=list),
+    )
+    seen = []
+
+    async def offline(stage, messages, *args):
+        seen.append(str(messages))
+        raise gateway.Unavailable()
+
+    monkeypatch.setattr(gateway, "invoke", offline)
+    with client(db) as c:
+        register(c)
+        p = c.post("projects", json={"title": "private", "cloud": True}).json()["id"]
+        s = c.post(f"projects/{p}/sessions", json={"title": "test"}).json()["id"]
+        mid = c.post(
+            f"projects/{p}/memories",
+            json=dict(kind="procedure", content="profile-only"),
+        ).json()["id"]
+        path = "memories/" + mid
+        assert c.patch(
+            path, json=dict(expected_revision=1, state="confirmed")
+        ).is_success
+        for key, ids in [("a", []), ("b", [mid])]:
+            r = wait(
+                c,
+                ask(
+                    c, s, "规划", key=key, live=True, mode="autonomous", memory_ids=ids
+                ).json()["run_id"],
+            )
+            assert r["details"]["answer_status"] == "partial"
+            assert ("profile-only" in seen[-1]) == bool(ids)
+        assert c.patch(path, json=dict(expected_revision=2, state="revoked")).is_success
+        assert (
+            ask(
+                c, s, "规划", key="c", live=True, mode="autonomous", memory_ids=[mid]
+            ).status_code
+            == 404
+        )
+        assert len(seen) == 2
+
+
+def test_autonomous_recall_proposal_roundtrip(db):
+    with client(db) as c:
+        p, s, _ = register(c)
+        path = f"projects/{p}/memories"
+        q = "我的研究方向是传感器漂移监测。"
+        for i in range(2):
+            r = wait(
+                c,
+                ask(c, s, q, key=str(i), mode="autonomous", auto_memory=True).json()[
+                    "run_id"
+                ],
+            )
+            assert sum(e["type"] == "memory.proposed" for e in r["events"]) == int(
+                i == 0
+            )
+        (m,) = c.get(path).json()
+        assert m["state"] == "proposed" and m["source"]["origin"] == "agent"
+        other = c.post(f"projects/{p}/sessions", json={"title": "new"}).json()["id"]
+
+        def recall(key, auto):
+            return wait(
+                c,
+                ask(
+                    c,
+                    other,
+                    "下一阶段如何监测漂移？",
+                    key=key,
+                    mode="autonomous",
+                    auto_memory=auto,
+                ).json()["run_id"],
+            )["answer"]
+
+        assert "传感器" not in recall("a", True)
+        assert c.patch(
+            "memories/" + m["id"], json=dict(expected_revision=1, state="confirmed")
+        ).is_success
+        assert "传感器" not in recall("b", False)
+        assert "传感器" in recall("c", True)
+        assert c.patch(
+            "memories/" + m["id"], json=dict(expected_revision=2, state="revoked")
+        ).is_success
+        assert "传感器" not in recall("d", True)
+
+
+def test_autonomous_cancel_live(db, monkeypatch):
+    import threading
+    from types import SimpleNamespace
+
+    from chronoforge.runtime import gateway
+
+    started, closed = threading.Event(), threading.Event()
+
+    async def slow(*args):
+        started.set()
+        try:
+            await asyncio.sleep(30)
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(gateway, "invoke", slow)
+    monkeypatch.setattr(
+        "chronoforge.graph.supervisor.encoding",
+        lambda: SimpleNamespace(encode_ordinary=list),
+    )
+    with client(db) as c:
+        register(c)
+        p = c.post("projects", json={"title": "t", "cloud": True}).json()["id"]
+        s = c.post(f"projects/{p}/sessions", json={"title": "test"}).json()["id"]
+        rid = ask(c, s, "研究", mode="autonomous", live=True, auto_memory=True).json()[
+            "run_id"
+        ]
+        assert started.wait(3)
+        assert c.post(f"runs/{rid}/cancel").is_success
+        assert closed.wait(3)
+        assert c.get("runs/" + rid).json()["status"] == "cancelled"

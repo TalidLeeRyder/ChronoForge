@@ -18,7 +18,12 @@ from ..literature.reading import read as read_paper
 from ..literature.reading import strategy
 from ..literature.retrieve import bm25
 from ..models import Q01, replay_q01
-from ..models_stream import GENERATION_TIMEOUT_SECONDS, ModelAdapter
+from ..models_stream import (
+    CHAT_OUTPUT_TOKENS,
+    GENERATION_TIMEOUT_SECONDS,
+    PAPER_OUTPUT_TOKENS,
+    ModelAdapter,
+)
 from ..runtime import make_executor
 from ..runtime.context import compact, online_turns, prompt_messages, skill
 from ..storage.db import one, rows
@@ -62,28 +67,35 @@ class Trace:
         )
 
 
-async def generate(messages, emit, tools=()):
+async def generate(messages, emit, tools=(), *, max_tokens=CHAT_OUTPUT_TOKENS):
     adapter = ModelAdapter()
     parts = []
     calls = []
     started = time.monotonic()
-    async with asyncio.timeout(GENERATION_TIMEOUT_SECONDS):
-        async for k, v in adapter.astream(messages, tools):
-            if k == "text":
-                parts.append(v)
-                if not tools:
-                    emit("model.delta", {"text": v})
-            elif k == "call":
-                calls.append(v)
-            else:
-                emit(
-                    "model.usage",
-                    {
-                        k: v[k]
-                        for k in ("prompt_tokens", "completion_tokens", "total_tokens")
-                        if k in v
-                    },
-                )
+    from ..runtime.gateway import capacity
+
+    with capacity(adapter.config.model):
+        async with asyncio.timeout(GENERATION_TIMEOUT_SECONDS):
+            async for k, v in adapter.astream(messages, tools, max_tokens=max_tokens):
+                if k == "text":
+                    parts.append(v)
+                    if not tools:
+                        emit("model.delta", {"text": v})
+                elif k == "call":
+                    calls.append(v)
+                else:
+                    emit(
+                        "model.usage",
+                        {
+                            k: v[k]
+                            for k in (
+                                "prompt_tokens",
+                                "completion_tokens",
+                                "total_tokens",
+                            )
+                            if k in v
+                        },
+                    )
     emit(
         "model.completed",
         {
@@ -135,6 +147,11 @@ def build_research(db, run, saver, emit):
             return out
 
         return wrapped
+
+    if options["mode"] == "autonomous":
+        from .supervisor import build
+
+        return build(db, run, saver, emit, node)
 
     def planner(state):
         ids = options["paper_ids"]
@@ -439,7 +456,8 @@ def build_research(db, run, saver, emit):
                 if sources
                 else prompt_messages(policy, q, sources, prior)
             )
-            words, _ = asyncio.run(generate(prompt, emit))
+            limit = PAPER_OUTPUT_TOKENS if sources else CHAT_OUTPUT_TOKENS
+            words, _ = asyncio.run(generate(prompt, emit, max_tokens=limit))
             if sources:
                 refs = [int(n) for n in re.findall(r"\[(\d+)\]", words)]
                 if not refs or any(n < 1 or n > len(sources) for n in refs):

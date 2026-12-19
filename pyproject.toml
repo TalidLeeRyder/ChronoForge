@@ -24,6 +24,7 @@ dependencies = [
     "tiktoken>=0.14.0",
     "numpy>=2.5.5",
     "redis>=5.2,<6",
+    "mcp==2.3.0",
 ]
 
 [dependency-groups]

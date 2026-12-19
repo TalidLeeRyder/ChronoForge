@@ -41,7 +41,7 @@ def compact(records, question, limit=3000, *, counter=None):
 
 
 def skill(name):
-    if name != "literature-compare":
+    if name not in {"literature-compare", "evidence-audit", "cleaning-study"}:
         raise ValueError("未知技能")
     root = Path(__file__).resolve().parents[2] / "skills"
     directory = root / name

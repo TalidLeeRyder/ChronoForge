@@ -1,6 +1,7 @@
 """单进程调度，事件和视图同事务更新。仅审批等待点允许无损恢复。"""
 
 import logging
+import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
@@ -11,7 +12,7 @@ from .api.projects import save_memory
 from .graph.research import build_research
 from .models_stream import ModelRequestError
 from .storage.db import one
-from .storage.tables import approvals, events, messages, runs
+from .storage.tables import approvals, events, memories, messages, projects, runs
 
 
 @contextmanager
@@ -46,13 +47,24 @@ class Stopped(Exception):
 class TaskDispatcher:
     def __init__(self, db):
         self.db = db
+        stream = os.getenv("CF_RESEARCH_STREAM") if os.getenv("CF_REDIS_URL") else None
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="research")
         with checkpoint(db) as saver:
             saver.setup()
         with db.tx() as c:
             for rid in (
                 c.execute(
-                    select(runs.c.id).where(runs.c.status.in_(["queued", "running"]))
+                    select(runs.c.id).where(
+                        (runs.c.status == "running")
+                        | (
+                            (runs.c.status == "queued")
+                            & (
+                                (runs.c.input["mode"].as_string() != "autonomous")
+                                if stream
+                                else True
+                            )
+                        )
+                    )
                 )
                 .scalars()
                 .all()
@@ -61,7 +73,21 @@ class TaskDispatcher:
                     c, rid, "run.interrupted", {}, status="interrupted", active=False
                 )
 
+        from .runtime.queue import ResearchQueue
+
+        self.queue = ResearchQueue(db, self.work, stream) if stream else None
+
+    def close(self):
+        if self.queue:
+            self.queue.close()
+        self.pool.shutdown()
+
     def submit(self, rid, resume=False):
+        if self.queue:
+            with self.db.tx() as c:
+                mode = one(c, runs, id=rid)["input"]["mode"]
+            if mode == "autonomous":
+                return self.queue.submit(rid)
         self.pool.submit(self.work, rid, resume)
 
     def work(self, rid, resume):
@@ -153,6 +179,34 @@ class TaskDispatcher:
                         status="waiting_approval",
                     )
                     return
+                suggestion = output.get("suggestion")
+                if (
+                    suggestion
+                    and run["input"].get("auto_memory")
+                    and suggestion["quote"] in run["input"]["question"]
+                ):
+                    c.execute(
+                        select(projects.c.id)
+                        .filter_by(id=run["project"])
+                        .with_for_update()
+                    )
+                    existing = c.execute(
+                        select(memories.c.id).filter_by(
+                            project=run["project"],
+                            owner=run["owner"],
+                            content=suggestion["quote"],
+                        )
+                    ).first()
+                    if not existing:
+                        mid = save_memory(
+                            c,
+                            run["project"],
+                            run["owner"],
+                            suggestion["kind"],
+                            suggestion["quote"],
+                            {"run": rid, "origin": "agent"},
+                        )
+                        append(c, rid, "memory.proposed", {"id": mid})
                 if output.get("accepted"):
                     save_memory(
                         c,

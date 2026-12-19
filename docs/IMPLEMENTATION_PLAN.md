@@ -2,7 +2,19 @@
 
 本文是 ChronoForge 的**当前基线、目录演进、分阶段开发工作单、测试评测体系与风险登记的单一事实源**。目标系统架构、2核4G 内存预算、核心数据结构与 API 契约见 [ARCHITECTURE.md](ARCHITECTURE.md)；开源项目模块映射与源码阅读断点见 [REFERENCES.md](REFERENCES.md)。
 
-## Phase 1–3 实施记录
+## Phase 3.5–6 实施记录
+
+| 阶段 | 可复查实现 | 实测与边界 |
+|---|---|---|
+| 3.5 | [章节抽取](../chronoforge/literature/reading.py)、[上下文](../chronoforge/runtime/context.py)、[研究图](../chronoforge/graph/research.py) | 重新使用已发布的 27 页、775 个原文块，识别 40 个章节分组。概述选中 18 个片段、12 页，精读选中 32 个片段、16 页。统计为进入提示预算裁剪前的来源。 |
+| 4A/B | [Stream](../chronoforge/storage/redis_streams.py)、[租约与 Outbox](../chronoforge/experiments/durable.py)、[Worker](../chronoforge/experiments/worker.py) | 验证真实 Redis 待确认数 0 → 1 → 0、消费者接管、提交后未确认退出、租约过期、重复投递、取消及补发。可重放 CPU 任务独立于交互式 TaskDispatcher，在线生成中断需人工恢复。 |
+| 4C | [协议与评分](../chronoforge/timeseries/protocol.py)、[实验接口](../chronoforge/api/lab.py)、[时序实验](../frontend/src/Lab.vue) | CSV 单目标长表，原生 SVG 采样预览。数据校验、同项目相似协议检查及人工审批。手算与导入反例见 [评分测试](../tests/test_ts_protocol.py)。 |
+| 5 | [反馈](../chronoforge/graph/feedback.py)、[评分与血缘](../chronoforge/experiments/lab.py) | 按验证集配对区间判定，保存实验和指标 ID、误差切片、待确认记忆与单变量待审计划。网页用父实验 ID 表达血缘。 |
+| 6 | [账号](../chronoforge/api/accounts.py)、[评测](../evals/run_suite.py)、[部署与恢复](../deploy/README.md) | 本地 105 项通过，0 跳过，另通过前端构建、Vitest、桌面和手机宽度浏览器验收。服务器真实 PostgreSQL 和 Redis 隔离演练，4 账号、8 任务、8 次重复投递，仅生成 4 份对照结果，8 项指标引用相符。 |
+
+本次采用本地规则检查数据可行性、协议一致性和同项目重复方案，未启用付费模型交叉审稿或跨文献新颖性评审。九维报告是回归覆盖和小样本检索基线，仍需扩大长文档、持续并发、外部模型费用及人工引用语义核查。未进行 ResearchClaw 横向跑分。
+
+## Phase 1–3 历史实施记录
 
 [启动与使用](../README.md) · [端到端 API 测试](../tests/test_workbench.py) · [浏览器验收](../evals/browser_check.py) · [检索消融](../evals/retrieval_eval.py)
 
@@ -26,8 +38,6 @@
 | RRF + ONNX | 95% | 8/10 | 276.4 | 429.3 |
 
 扩大候选后，独立评分与工作台 API 均通过 Q01–Q12，含 Q11 和 Q12 缺证。练习表格采用人工核验的行列映射，数值来自 PDF。通用论文保留原文供人工复查。样本很小，暂不能认定重排有收益。
-
-**剩余验证** 包括 2 核 4 GB 峰值和长文档并发、真实付费生成和云端向量服务。当前在线路径使用模拟流验证。私有背景、已确认记忆在本机组合，外部只读 MCP 按需保留。下一阶段为 Phase 4 的 Redis Streams 与 Outbox，当前只运行单进程调度器。
 
 下文保存开发前的基线、原始拆分建议和后续工作单。已实现的文件位置和运行入口以上表与 README 为准。
 

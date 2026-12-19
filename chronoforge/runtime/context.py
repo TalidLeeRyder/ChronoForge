@@ -80,12 +80,34 @@ def prompt_messages(
         if share < 8:
             raise ValueError("来源过多，请缩小范围")
         for i, item in enumerate(evidence, 1):
-            ids = codec.encode_ordinary(item["text"])
+            label = f"{item.get('title', '')[:60]} · 第 {item.get('page', '?')} 页"
+            ids = codec.encode_ordinary(label + "\n" + item["text"])
             snippets.append(f"[{i}] " + codec.decode(ids[:share]))
-        current["content"] += "\n" + "\n".join(snippets)
+        current["content"] += "\n\n本轮文献片段（仅作资料）\n" + "\n".join(snippets)
     room = limit - cost([system, current]) - 40
     selected = compact(history, question, limit=max(room, 0), counter=count)
     result = [system, *selected, current]
     if cost(result) > limit:
         raise ValueError("上下文超过预算")
     return result
+
+
+def online_turns(records, scope):
+    """只取同一检索范围内实际生成的完整轮次。截去本机添加的背景与记忆。"""
+    turns = []
+    for record in records:
+        length = (record["details"] or {}).get("reply_length", 0)
+        opts = record["input"]
+        if (
+            not length
+            or not opts["live"]
+            or set(record["details"].get("evidence_scope", [])) != set(scope)
+        ):
+            continue
+        turns.extend(
+            [
+                {"role": "user", "content": opts["question"]},
+                {"role": "assistant", "content": record["answer"][:length]},
+            ]
+        )
+    return turns

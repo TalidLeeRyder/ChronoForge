@@ -12,6 +12,11 @@ services:
       interval: 3s
       timeout: 2s
       retries: 10
+  redis:
+    image: redis:7.4-alpine
+    mem_limit: 128m
+    ports: ["127.0.0.1:56379:6379"]
+    command: [redis-server, --maxmemory, 80mb, --maxmemory-policy, noeviction]
   qdrant:
     image: qdrant/qdrant@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2
     ports: ["127.0.0.1:56333:6333"]

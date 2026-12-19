@@ -4,6 +4,7 @@ import { useRoute, useRouter } from "vue-router";
 import {
   MessageSquare,
   Library,
+  FlaskConical,
   NotebookPen,
   FolderKanban,
   Plus,
@@ -17,6 +18,7 @@ import { api, error, report, type Project, type Paper, type Room } from "./api";
 import Brand from "./Brand.vue";
 import Login from "./Login.vue";
 import Chat from "./Chat.vue";
+import Lab from "./Lab.vue";
 import Papers from "./Papers.vue";
 import Memory from "./Memory.vue";
 const router = useRouter(),
@@ -38,6 +40,7 @@ const current = computed(() =>
 );
 const nav = [
   { id: "chat", label: "科研对话", icon: MessageSquare },
+  { id: "lab", label: "时序实验", icon: FlaskConical },
   { id: "papers", label: "论文库", icon: Library },
   { id: "memory", label: "研究记忆", icon: NotebookPen },
   { id: "project", label: "项目空间", icon: FolderKanban },
@@ -204,8 +207,9 @@ async function modify(s: Room, action: string) {
         </button>
       </div>
       <footer>
-        <b>{{ user.name.slice(0, 1).toUpperCase() }}</b
-        ><span>{{ user.name }}</span
+        <b>{{ user.name.slice(0, 1).toUpperCase() }}</b><span>{{
+          user.name
+        }}</span
         ><button title="退出登录" @click="logout"><LogOut /></button>
       </footer>
     </aside>
@@ -245,6 +249,11 @@ async function modify(s: Room, action: string) {
               router.push('/chat');
             }
           "
+        />
+        <Lab
+          v-else-if="route.name === 'lab'"
+          :key="project"
+          :project="current"
         />
         <Memory
           v-else-if="route.name === 'memory'"

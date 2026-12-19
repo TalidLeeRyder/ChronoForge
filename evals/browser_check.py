@@ -31,9 +31,20 @@ with sync_playwright() as pw:
             p.locator("input").nth(i).fill(v)
         click("创建并进入")
         p.locator(".dialog input").first.fill("长序列预测方法对比")
+        p.locator(".dialog input[type=checkbox]").check()
         p.locator(".dialog .primary").click()
         p.wait_for_selector(".ideas")
         snap("chat")
+        p.locator(".channel").click()
+        click("在线对话")
+        p.get_by_label("附上历史在线问答").check()
+        p.locator("textarea").click()
+        p.set_viewport_size({"width": 390, "height": 844})
+        assert p.locator(".toolbar").evaluate("e=>e.scrollWidth<=e.clientWidth")
+        snap("composer")
+        p.set_viewport_size({"width": 1360, "height": 840})
+        p.locator(".channel").click()
+        click("本地检索")
         click("核对一项指标")
         p.locator(".send").click()
         expect(p.locator(".assistant")).to_contain_text("0.375")
@@ -51,7 +62,8 @@ with sync_playwright() as pw:
         p.locator("textarea").fill(
             "分别报告 D 表 2 和 P 表 3 中 DLinear 在 ETTh1 多变量预测 96 步的 MSE，每篇各保留一条来源。"
         )
-        click("记忆")
+        p.locator(".more").click()
+        click("记录研究决定")
         p.get_by_placeholder("本轮结束后待审批的研究决定").fill(
             "对照两篇论文的默认输入窗口。"
         )

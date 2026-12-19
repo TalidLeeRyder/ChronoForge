@@ -102,7 +102,18 @@ def validate(question, groups, requested):
             candidates = [c for c in candidates if c["meta"].get("alias") in aliases]
         if not wants:
             if candidates:
-                hits.extend(candidates[:3])
+                from .reading import strategy
+
+                kind = strategy(question)
+                cap = {"全文概述": 18, "逐章精读": 32}.get(kind, 10)
+                chosen = candidates[: max(3, cap // max(1, len(requested)))]
+                hits.extend(chosen)
+                if (
+                    sum(len(c["text"]) for c in chosen) < 160
+                    and all(len(c["text"]) < 80 for c in chosen)
+                    and len(chosen) > 1
+                ):
+                    missing.append(paper + " 缺少正文")
             else:
                 missing.append(paper)
             continue

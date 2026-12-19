@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from ..storage.db import one
-from ..storage.tables import tickets, uid, users
+from ..storage.tables import accounts, tickets, uid, users
 
 api = APIRouter(prefix="/auth")
 
@@ -41,7 +41,10 @@ def who(request: Request):
             .join(tickets, users.c.id == tickets.c.owner)
             .where(tickets.c.id == token, tickets.c.expires > time.time())
         ).scalar()
-        if not user:
+        if (
+            not user
+            or c.execute(select(accounts.c.disabled).filter_by(owner=user)).scalar()
+        ):
             raise HTTPException(401, "请先登录")
         return user
 
@@ -52,6 +55,9 @@ User = Depends(who)
 def login_ticket(request, response, owner):
     token = secrets.token_urlsafe(32)
     with request.app.state.db.tx() as c:
+        c.execute(select(users.c.id).filter_by(id=owner).with_for_update()).first()
+        if c.execute(select(accounts.c.disabled).filter_by(owner=owner)).scalar():
+            raise HTTPException(403, "账号已停用")
         c.execute(
             tickets.insert().values(
                 id=digest(token), owner=owner, expires=time.time() + 86400

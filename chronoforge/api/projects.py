@@ -147,6 +147,10 @@ async def suggest(s: str, request: Request, user=User):
             and originals[0]["input"]["live"]
             and one(c, projects, id=row["project"])["cloud"]
         )
+        if live:
+            from .accounts import reserve
+
+            reserve(c, user, 1000)
     if live:
         from ..models_stream import ModelAdapter
 
@@ -158,6 +162,7 @@ async def suggest(s: str, request: Request, user=User):
                     {"role": "user", "content": title},
                 ],
                 max_tokens=50,
+                read_timeout=45,
             )
             if k == "text"
         ]
@@ -326,6 +331,9 @@ def upload(p: str, request: Request, file: UploadFile, user=User):
     db = request.app.state.db
     with db.tx() as c:
         owned(c, projects, p, user)
+        from .accounts import reserve
+
+        reserve(c, user)
     data = upload_bytes(file)
     pieces = context_text(data, file.filename or "")
     checksum = sha256(data).hexdigest()

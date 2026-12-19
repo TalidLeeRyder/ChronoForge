@@ -150,3 +150,71 @@ versions = table(
     UniqueConstraint("memory", "revision"),
 )
 assets = project_table("artifacts", key("digest"), key("run"), C("size", Integer))
+
+tasks = project_table(
+    "tasks",
+    key("owner"),
+    key("kind"),
+    key("business"),
+    C("payload", JSON),
+    C("status", String, index=True),
+    C("attempt", Integer, default=0),
+    C("lease", String),
+    C("expires", Float, default=0),
+    C("result", JSON),
+    C("error", Text),
+    UniqueConstraint("project", "kind", "business"),
+)
+task_events = table(
+    "task_events", key("task"), key("kind"), C("attempt", Integer), C("info", JSON)
+)
+outbox = table(
+    "outbox",
+    C("task", String, unique=True),
+    C("due", Float, index=True),
+    C("sent", Integer, default=0),
+)
+datasets = project_table(
+    "datasets",
+    key("digest"),
+    C("name", Text),
+    C("profile", JSON),
+    UniqueConstraint("project", "digest"),
+)
+plans = project_table(
+    "plans",
+    key("dataset"),
+    C("protocol", JSON),
+    key("status"),
+    C("parent", String, unique=True),
+    C("round", Integer),
+)
+experiments = project_table(
+    "experiments",
+    key("plan"),
+    C("task", String, unique=True),
+    C("records", JSON),
+    C("report", JSON),
+)
+hypotheses = project_table(
+    "hypotheses",
+    C("plan", String, unique=True),
+    C("statement", Text),
+    key("status"),
+    C("evidence", JSON),
+)
+accounts = table(
+    "account_limits",
+    C("owner", String, unique=True),
+    C("disabled", Boolean, default=False),
+    C("requests", Integer),
+    C("tokens", Integer),
+)
+usage = table(
+    "daily_usage",
+    key("owner"),
+    key("day"),
+    C("requests", Integer, default=0),
+    C("tokens", Integer, default=0),
+    UniqueConstraint("owner", "day"),
+)

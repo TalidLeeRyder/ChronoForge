@@ -1,0 +1,9 @@
+# Production overlay for station.jcfresh.xyz. Use the gateway of this Compose network only.
+services:
+  app:
+    environment:
+      FORWARDED_ALLOW_IPS: ${CF_PROXY_GATEWAY:?set the Docker network gateway}
+      CF_SECURE_COOKIE: "1"
+      TIKTOKEN_CACHE_DIR: /opt/tiktoken
+    volumes:
+      - ./cl100k_base:/opt/tiktoken/9b5ad71b2ce5302211f9c61530b329a4922fc6a4:ro

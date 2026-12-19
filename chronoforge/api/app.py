@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 
 from ..runs import TaskDispatcher
 from ..storage.db import Store
-from . import auth, papers, projects, runs
+from . import accounts, auth, lab, papers, projects, runs, tasks
 
 
 def create_app(db=None):
@@ -47,7 +47,15 @@ def create_app(db=None):
     async def invalid(request, exc):
         return JSONResponse({"detail": "请检查参数、账号和密码长度"}, 422)
 
-    for router in [auth.api, projects.api, papers.api, runs.api]:
+    for router in [
+        accounts.api,
+        auth.api,
+        projects.api,
+        papers.api,
+        runs.api,
+        tasks.api,
+        lab.api,
+    ]:
         app.include_router(router, prefix="/api/v1")
     dist = Path(__file__).resolve().parents[2] / "frontend/dist"
     if dist.is_dir():

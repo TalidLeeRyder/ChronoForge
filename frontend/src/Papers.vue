@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, onMounted, onUnmounted } from "vue";
 import {
   FileText,
   Upload,
@@ -61,9 +61,39 @@ function stage(event: Event) {
     });
   el.value = "";
 }
+let timer: number | undefined;
+const pending = new Set<string>();
+async function poll() {
+  try {
+    const tasks = await api<any[]>(base + "/tasks");
+    for (const t of tasks.filter((t) =>
+      ["publish", "reindex"].includes(t.kind),
+    )) {
+      if (["queued", "running"].includes(t.status)) pending.add(t.id);
+      else if (pending.delete(t.id)) {
+        message.value = t.error || t.result?.warning || statuses[t.status];
+        emit("refresh");
+      }
+    }
+    if (pending.size) {
+      message.value = "后台发布中，可在时序实验查看任务";
+      timer = window.setTimeout(poll, 3000);
+    }
+  } catch (e) {
+    report(e);
+  }
+}
+onMounted(poll);
+onUnmounted(() => clearTimeout(timer));
 function publish(b: Paper, action: string) {
   doWork("正在更新论文库", async () => {
     const result = await api("/papers/" + b.id + "/" + action, {});
+    if (result.task_id) {
+      pending.add(result.task_id);
+      clearTimeout(timer);
+      await poll();
+      return;
+    }
     message.value = result.warning || "论文状态已更新";
     selected.value = [];
     hits.value = [];

@@ -1,7 +1,9 @@
+import os
 from typing import Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import Field
 from sqlalchemy import select
 
@@ -76,6 +78,9 @@ def upload(
     db = request.app.state.db
     with db.tx() as c:
         owned(c, projects, p, user)
+        from .accounts import reserve
+
+        reserve(c, user)
     return stage(
         db, p, file.filename or "paper.pdf", upload_bytes(file), "upload", family
     )
@@ -86,6 +91,9 @@ def download(p: str, body: Download, request: Request, user=User):
     db = request.app.state.db
     with db.tx() as c:
         owned(c, projects, p, user)
+        from .accounts import reserve
+
+        reserve(c, user)
     url = "https://arxiv.org/pdf/" + body.arxiv_id
     data = bytearray()
     try:
@@ -110,6 +118,22 @@ def listing(p: str, request: Request, user=User):
 @api.post("/papers/{paper}/publish")
 def publish(paper: str, request: Request, user=User):
     db = request.app.state.db
+    if os.getenv("CF_REDIS_URL"):
+        from ..experiments.durable import enqueue
+
+        with db.tx() as c:
+            row = owned(c, papers, paper, user)
+            if row["status"] == "published" and row["index_key"] == vector_key(False):
+                return {"id": paper, "status": "published"}
+            kind = "reindex" if row["status"] == "published" else "publish"
+            tid = enqueue(c, row["project"], user, kind, paper, {"paper": paper})
+            return JSONResponse({"task_id": tid}, 202)
+    commit = prepare_publication(db, paper, user)
+    with db.tx() as c:
+        return commit(c)
+
+
+def prepare_publication(db, paper, user, background=False):
     with db.tx() as c:
         row = owned(c, papers, paper, user)
         p = row["project"]
@@ -121,7 +145,7 @@ def publish(paper: str, request: Request, user=User):
         pages, blocks = parse(db.read(row["digest"]))
         for b in blocks:
             b.update(id=uid(), paper=paper, project=p)
-    key = vector_key(project["cloud"])
+    key = vector_key(project["cloud"] and not background)
     warning = None
     if key:
         try:
@@ -129,13 +153,34 @@ def publish(paper: str, request: Request, user=User):
         except Exception:  # noqa: BLE001 — 向量索引失败时允许仅发布全文索引
             key = None
             warning = "向量索引暂不可用，已保留 BM25"
-    with db.tx() as c:
+
+    def commit(c):
         c.execute(select(projects).filter_by(id=p).with_for_update()).first()
+        if background and row["status"] == "published":
+            if not key:
+                raise RuntimeError("index unavailable")
+            c.execute(
+                papers.update()
+                .filter_by(id=paper, status="published")
+                .values(index_key=key)
+            )
+            return {"id": paper, "count": len(blocks)}
         if (
             not existing
             and not c.execute(select(chunks.c.id).filter_by(paper=paper)).first()
         ):
             c.execute(chunks.insert(), blocks)
+        from ..storage.tables import tasks
+
+        for prev in rows(
+            c, papers, project=p, family=row["family"], status="published"
+        ):
+            if prev["id"] != paper:
+                c.execute(
+                    tasks.update()
+                    .filter_by(business=prev["id"], kind="publish", status="succeeded")
+                    .values(business=uid())
+                )
         c.execute(
             papers.update()
             .filter_by(project=p, family=row["family"], status="published")
@@ -146,13 +191,22 @@ def publish(paper: str, request: Request, user=User):
             .filter_by(id=paper)
             .values(status="published", pages=pages, index_key=key)
         )
-    return {"id": paper, "count": len(blocks), "warning": warning}
+        return {"id": paper, "count": len(blocks), "warning": warning}
+
+    return commit
 
 
 @api.post("/papers/{paper}/rollback")
 def rollback(paper: str, request: Request, user=User):
     with request.app.state.db.tx() as c:
         owned(c, papers, paper, user)
+        from ..experiments.durable import locked
+        from ..storage.tables import tasks
+
+        for t in rows(c, tasks, kind="publish", business=paper):
+            if locked(c, t["id"])["status"] in ("queued", "running"):
+                raise HTTPException(409, "请先取消发布任务")
+            c.execute(tasks.update().filter_by(id=t["id"]).values(business=t["id"]))
         c.execute(
             papers.update()
             .filter_by(id=paper, status="published")

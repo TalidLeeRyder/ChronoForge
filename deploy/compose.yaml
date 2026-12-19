@@ -1,0 +1,104 @@
+name: chronoforge
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: "8m"
+      max-file: "3"
+services:
+  postgres:
+    <<: *common
+    image: postgres:16-bookworm
+    command: ["postgres", "-c", "shared_buffers=64MB", "-c", "max_connections=40"]
+    mem_limit: 384m
+    cpus: 0.5
+    environment:
+      POSTGRES_USER: forge
+      POSTGRES_PASSWORD: ${CF_PG_PASSWORD:?required}
+      POSTGRES_DB: forge
+    volumes:
+      - pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U forge -d forge"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+  redis:
+    <<: *common
+    image: redis:7.4-alpine
+    mem_limit: 128m
+    cpus: 0.25
+    command: [redis-server, --maxmemory, 80mb, --maxmemory-policy, noeviction, --appendonly, "yes"]
+    volumes: ["broker:/data"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+  qdrant:
+    <<: *common
+    image: qdrant/qdrant@sha256:9bfc89f9914fc14876a88c05270685921a55b8877b254a98bcc1cc2f0a424cd2
+    mem_limit: 320m
+    cpus: 0.4
+    environment:
+      QDRANT__TELEMETRY_DISABLED: "true"
+      QDRANT__STORAGE__PERFORMANCE__MAX_SEARCH_THREADS: "1"
+    volumes: ["vectors:/qdrant/storage"]
+  worker:
+    <<: *common
+    image: chronoforge-app:${CF_VERSION:?required}
+    command: ["python","-m","chronoforge.experiments.worker"]
+    mem_limit: 640m
+    cpus: 0.8
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      app:
+        condition: service_healthy
+    volumes:
+      - files:/app/artifacts
+      - ./embedder:/opt/embedder:ro
+    environment: &runtime
+      CF_DATABASE_URL: postgresql+psycopg://forge:${CF_PG_PASSWORD}@postgres:5432/forge
+      CF_STORAGE: /app/artifacts/data
+      CF_REDIS_URL: redis://redis:6379/0
+      CF_QDRANT: http://qdrant:6333
+      CF_EMBED_DIR: /opt/embedder
+  app:
+    <<: *common
+    image: chronoforge-app:${CF_VERSION:?required}
+    build: ./build
+    ports: ["127.0.0.1:8765:8765"]
+    env_file: ./model.env
+    environment:
+      <<: *runtime
+      CF_ADMIN_ID: ${CF_ADMIN_ID:-}
+      CF_RERANK_DIR: /opt/reranker
+      CF_INVITE: ${CF_INVITE:?required}
+    volumes:
+      - ./embedder:/opt/embedder:ro
+      - ./reranker:/opt/reranker:ro
+      - files:/app/artifacts
+    mem_limit: 768m
+    cpus: 1
+    read_only: true
+    tmpfs: ["/tmp:size=96m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/',timeout=3).read()"]
+      interval: 20s
+      start_period: 15s
+      timeout: 5s
+      retries: 3
+volumes:
+  broker:
+  vectors:
+  pg:
+  files:

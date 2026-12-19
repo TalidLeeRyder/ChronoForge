@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, nextTick, computed } from "vue";
+import { watch, ref, onMounted, onUnmounted, nextTick, computed } from "vue";
 import {
   ArrowUp,
   Activity,
+  Plus,
+  Cloud,
+  HardDrive,
+  X,
+  History,
+  SlidersHorizontal,
   FileText,
   BookOpen,
   Layers3,
@@ -36,15 +42,37 @@ const props = defineProps<{
 }>();
 const selected = defineModel<string[]>("selected", { required: true });
 const emit = defineEmits<{ opened: [id: string]; refresh: [] }>();
-const includeHistory = ref(false);
+const prefKey = (id: string) => "cf_chat:" + props.project.id + ":" + id;
+const stored =
+  props.session && props.project.cloud
+    ? sessionStorage.getItem(prefKey(props.session))
+    : null;
+const includeHistory = ref(stored === "history");
+const composer = ref<HTMLFormElement>();
+const editor = ref<HTMLTextAreaElement>();
+const panel = ref<"tools" | "papers" | "model" | null>(null);
+function outside(event: Event) {
+  if (!composer.value?.contains(event.target as Node)) panel.value = null;
+}
+function resize() {
+  const el = editor.value;
+  if (!el) return;
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 165) + "px";
+}
+function closePanel() {
+  panel.value = null;
+  nextTick(() => editor.value?.focus());
+}
+
 const q = ref(""),
   mode = ref("auto"),
-  live = ref(false),
+  live = ref(!!stored),
   busy = ref(false),
   open = ref(false),
   show = ref(false),
-  remember = ref(""),
-  scope = ref(false);
+  remember = ref("");
+watch(q, () => nextTick(resize));
 const room = ref<Room>(),
   run = ref<Run>(),
   feed = ref<HTMLElement>(),
@@ -88,6 +116,7 @@ const labels: Record<string, string> = {
   "tool.denied": "拒绝",
   "tool.succeeded": "成功",
   "tool.failed": "失败",
+  "paper.coverage":"阅读范围",
   "tool.started": "开始调用",
   "run.succeeded": "运行完成",
   "model.completed": "模型返回",
@@ -128,8 +157,12 @@ async function restore() {
   if (result.last_run) await watchRun(result.last_run.id);
   last();
 }
-onMounted(() => restore().catch(report));
+onMounted(() => {
+  document.addEventListener("pointerdown", outside);
+  restore().catch(report);
+});
 onUnmounted(() => {
+  document.removeEventListener("pointerdown", outside);
   disposed = true;
   source?.close();
   window.clearTimeout(timer);
@@ -201,7 +234,7 @@ async function send() {
   const text = q.value.trim();
   if (!text || pending.value) return;
   busy.value = true;
-  scope.value = false;
+  panel.value = null;
   try {
     const id =
       props.session ||
@@ -228,6 +261,12 @@ async function send() {
       "POST",
       retryKey,
     );
+    if (live.value)
+      sessionStorage.setItem(
+        prefKey(id),
+        includeHistory.value ? "history" : "online",
+      );
+    else sessionStorage.removeItem(prefKey(id));
     q.value = "";
     remember.value = "";
     open.value = false;
@@ -266,8 +305,10 @@ function view(b: Chunk) {
 }
 function suggest(i: number) {
   if (i === 0) selected.value = [];
-  if (i === 1 && !selected.value.length) {
-    scope.value = true;
+  if (i === 1 && selected.value.length < 2) {
+    mode.value = "cross_paper_synthesis";
+    q.value = suggestions[i].text;
+    panel.value = "papers";
     return;
   }
   mode.value = ["auto", "cross_paper_synthesis", "experiment_design"][i];
@@ -348,16 +389,117 @@ function suggest(i: number) {
         </div>
       </div>
       <div class="compose-wrap">
-        <form class="compose" @submit.prevent="send">
-          <div v-if="scope" class="popup">
-            <span v-if="!papers.length"
-              >暂无已发布的论文，请先上传 PDF 并确认发布。</span
-            ><strong v-else>本轮允许检索的论文</strong
-            ><label class="check" v-for="b in papers" :key="b.id"
-              ><input type="checkbox" v-model="selected" :value="b.id" />{{
-                b.title
-              }}</label
-            ><RouterLink to="/papers"><Library /> 管理论文库</RouterLink>
+        <form
+          class="compose"
+          ref="composer"
+          @submit.prevent="send"
+          @keydown.esc.prevent="closePanel"
+        >
+          <div v-if="panel" class="popup" :class="{ right: panel === 'model' }">
+            <template v-if="panel === 'tools'">
+              <button type="button" @click="panel = 'papers'">
+                <FileText />选择论文<span>{{ selected.length || "" }}</span>
+              </button>
+              <label class="mode-choice"
+                ><SlidersHorizontal />研究模式<select
+                  v-model="mode"
+                  aria-label="研究模式"
+                  @change="closePanel"
+                >
+                  <option v-for="(label, k) in modes" :key="k" :value="k">
+                    {{ label }}
+                  </option>
+                </select></label
+              >
+              <button
+                type="button"
+                @click="
+                  open = true;
+                  panel = null;
+                  nextTick(() => composer?.querySelector('input')?.focus());
+                "
+              >
+                <NotebookPen />记录研究决定
+              </button>
+            </template>
+            <template v-else-if="panel === 'papers'">
+              <strong>本轮可用的论文</strong>
+              <p v-if="!papers.length">请先在论文库上传并发布 PDF。</p>
+              <label v-for="b in papers" :key="b.id" class="check"
+                ><input type="checkbox" v-model="selected" :value="b.id" />{{
+                  b.title
+                }}</label
+              >
+              <div class="between">
+                <RouterLink to="/papers"><Library />论文库</RouterLink
+                ><button type="button" @click="closePanel">完成</button>
+              </div>
+            </template>
+            <template v-else>
+              <button
+                type="button"
+                @click="
+                  live = false;
+                  includeHistory = false;
+                  closePanel();
+                "
+              >
+                <HardDrive />本地检索<Check v-if="!live" />
+              </button>
+              <button
+                type="button"
+                @click="live = true"
+                :class="{ chosen: live }"
+              >
+                <Cloud />在线对话<Check v-if="live" />
+              </button>
+              <label v-if="live" class="check"
+                ><History />附上历史在线问答<input
+                  type="checkbox"
+                  v-model="includeHistory"
+              /></label>
+              <small
+                >在线会发送问题和使用的论文片段，可能产生费用。历史仅限本会话相同论文范围的在线问答。</small
+              >
+            </template>
+          </div>
+          <div
+            v-if="mode !== 'auto' || selected.length || open"
+            class="context-chips"
+          >
+            <button
+              v-if="mode !== 'auto'"
+              type="button"
+              @click="mode = 'auto'"
+              title="恢复自动路由"
+            >
+              {{ modes[mode] }}<X />
+            </button>
+            <button
+              v-if="selected.length"
+              type="button"
+              @click="panel = 'papers'"
+            >
+              <FileText />{{ selected.length }} 篇论文
+            </button>
+            <button
+              v-if="selected.length"
+              type="button"
+              aria-label="清空论文"
+              @click="selected = []"
+            >
+              <X />
+            </button>
+            <button
+              v-if="open"
+              type="button"
+              @click="
+                open = false;
+                remember = '';
+              "
+            >
+              待确认记忆<X />
+            </button>
           </div>
           <input
             v-if="open"
@@ -365,56 +507,48 @@ function suggest(i: number) {
             maxlength="2000"
             placeholder="本轮结束后待审批的研究决定"
           />
-          <textarea
-            v-model="q"
-            :disabled="pending"
-            rows="3"
-            maxlength="3000"
-            placeholder="输入研究问题，或选择上方示例…"
-            @keydown.enter.exact="
-              (e) => {
-                if (!e.isComposing) {
-                  e.preventDefault();
-                  send();
-                }
-              }
-            "
-          ></textarea>
           <div class="toolbar">
-            <select v-model="mode" aria-label="研究模式">
-              <option v-for="(label, k) in modes" :value="k" :key="k">
-                {{ label }}
-              </option>
-            </select>
             <button
               type="button"
-              @click="scope = !scope"
-              :class="{ chosen: selected.length }"
-            >
-              <FileText />{{
-                selected.length ? "论文 " + selected.length : "未选论文"
-              }}
-            </button>
-            <button
-              type="button"
-              title="附加待审批决定"
+              class="more"
+              aria-label="添加论文、切换研究模式或记录决定"
+              :aria-expanded="panel === 'tools' || panel === 'papers'"
               @click="
-                open = !open;
-                if (!open) remember = '';
+                panel = panel === 'tools' || panel === 'papers' ? null : 'tools'
               "
-              :class="{ chosen: open }"
             >
-              <NotebookPen />记忆
+              <Plus />
             </button>
-            <label class="check" v-if="project.cloud"
-              ><input type="checkbox" v-model="live" />在线</label
+            <textarea
+              ref="editor"
+              aria-label="消息"
+              @focus="panel = null"
+              v-model="q"
+              :disabled="pending"
+              rows="1"
+              maxlength="3000"
+              placeholder="输入消息…"
+              @keydown.enter.exact="
+                (e) => {
+                  if (!e.isComposing) {
+                    e.preventDefault();
+                    send();
+                  }
+                }
+              "
+            ></textarea>
+            <button
+              v-if="project.cloud"
+              type="button"
+              class="channel"
+              :class="{ online: live }"
+              :aria-expanded="panel === 'model'"
+              @click="panel = panel === 'model' ? null : 'model'"
+              :title="live ? '在线对话可能产生费用' : '当前使用本地检索'"
             >
-            <label v-if="live" class="check"
-              ><input
-                type="checkbox"
-                v-model="includeHistory"
-              />附上历史在线问题</label
-            >
+              {{ live ? "在线" : "本地"
+              }}<History v-if="live && includeHistory" /><ChevronDown />
+            </button>
             <button
               v-if="active"
               type="button"
@@ -434,10 +568,6 @@ function suggest(i: number) {
             </button>
           </div>
         </form>
-        <small
-          >{{ live ? "在线模型可能产生费用" : "本地检索与确定性回放" }} · Enter
-          发送，Shift + Enter 换行</small
-        >
       </div>
     </section>
     <section class="inspector" :class="{ visible: show }">
@@ -505,6 +635,7 @@ function suggest(i: number) {
             >
             <div v-else>
               {{ nodes[e.payload.name] || "" }} {{ labels[e.type] || e.type }}
+              <span v-if="e.type==='paper.coverage'">{{e.payload.strategy}} · 扫描 {{e.payload.pages}} 页，候选覆盖 {{e.payload.selected}} 页 {{e.payload.sections?' / '+e.payload.sections+' 节':''}}</span>
               {{ e.payload.total_tokens ?? e.payload.error ?? "" }}
             </div>
           </div></template

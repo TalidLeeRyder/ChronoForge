@@ -566,60 +566,144 @@ header .badge {
 }
 .compose {
   position: relative;
-  border: 1px solid #cbd9d4;
-  border-radius: 18px;
   background: white;
-  padding: 14px;
-  box-shadow: 0 6px 30px #294b3c0a;
+  border: 1px solid #cad8d3;
+  border-radius: 26px;
+  padding: 9px;
+  box-shadow: 0 4px 18px #17372c0a;
 }
 .compose textarea,
 .card textarea {
-  outline: none;
   border: 0;
   resize: none;
+  outline: none;
   font-size: 15px;
   padding: 3px 5px;
 }
-.toolbar {
-  gap: 3px;
+.compose .toolbar {
+  align-items: flex-end;
+  flex-wrap: nowrap;
+  gap: 6px;
 }
-.toolbar select,
-.toolbar button {
-  font-size: 13px;
-  padding: 6px 9px;
-}
-.toolbar .send {
-  margin-left: auto;
-  border-radius: 11px;
-  width: 38px;
+.compose .toolbar textarea {
   height: 38px;
+  line-height: 24px;
+  flex: 1;
+  padding: 7px 3px;
+  max-height: 165px;
+  outline: none;
 }
+.compose .toolbar button {
+  height: 38px;
+  padding: 0;
+  border-radius: 50%;
+  flex: none;
+  width: 38px;
+}
+.toolbar .more {
+  background: #f2f6f4;
+}
+.toolbar .more:hover,
+.toolbar .more[aria-expanded="true"] {
+  background: var(--mint);
+}
+.toolbar .more svg,
 .send svg {
   width: 21px;
   height: 21px;
 }
-.compose-wrap > small {
-  display: block;
-  text-align: center;
-  margin-top: 12px;
+.compose .toolbar .channel {
+  gap: 4px;
+  width: auto;
+  padding: 0 7px;
+  border-radius: 20px;
+  font-size: 13px;
+  color: var(--dim);
+}
+.channel svg,
+.context-chips svg {
+  width: 14px;
+  height: 14px;
+}
+.compose .toolbar .online {
+  color: var(--pine);
+}
+.context-chips {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin: 3px 5px 7px;
+}
+.context-chips button {
+  background: var(--mint);
+  color: var(--pine);
+  font-size: 12px;
+  border-radius: 16px;
+  padding: 5px 8px;
+}
+.compose > input {
+  margin-bottom: 8px;
 }
 .popup {
   position: absolute;
-  bottom: 95%;
+  bottom: calc(100% + 8px);
   left: 0;
+  z-index: 5;
   background: white;
   border: 1px solid var(--line);
   box-shadow: 0 6px 28px #17312916;
-  border-radius: 13px;
-  padding: 17px;
-  width: min(370px, 100%);
-  max-height: 240px;
+  border-radius: 17px;
+  padding: 8px;
+  width: min(294px, 100%);
+  max-height: min(44dvh, 350px);
   overflow: auto;
 }
+.popup.right {
+  left: auto;
+  right: 38px;
+  width: min(280px, 90%);
+}
+.popup button,
+.popup label,
+.popup strong,
+.popup p,
 .popup a,
-.popup label {
-  margin-top: 12px;
+.popup small {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 9px;
+  font-size: 14px;
+  padding: 10px;
   overflow-wrap: anywhere;
+  margin: 0;
+}
+.popup > button,
+.popup label {
+  width: 100%;
+}
+.popup label:hover {
+  background: #f3f7f5;
+  border-radius: 9px;
+}
+.popup select,
+.popup button span,
+.popup button svg:last-child,
+.popup input:last-child {
+  margin-left: auto;
+}
+.popup select {
+  font-size: 13px;
+  padding: 5px;
+}
+.popup small,
+.popup p {
+  color: var(--dim);
+  line-height: 1.6;
+  font-size: 12px;
+}
+.popup svg {
+  flex: none;
 }
 .thread {
   margin: 10px auto 0;
@@ -913,19 +997,14 @@ header .badge {
   .compose {
     padding: 10px;
   }
-  .toolbar {
-    flex-wrap: wrap;
+  .compose .toolbar textarea {
+    font-size: 16px;
   }
-  .toolbar button,
-  .toolbar select {
-    padding: 5px;
-    font-size: 12px;
+  .compose .toolbar {
+    gap: 3px;
   }
-  .toolbar svg {
-    width: 15px;
-  }
-  .compose textarea {
-    height: 62px;
+  .compose .toolbar .channel {
+    padding: 0 3px;
   }
   .compose-wrap {
     padding-bottom: 8px;

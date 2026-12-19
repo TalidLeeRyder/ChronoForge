@@ -89,6 +89,9 @@ def submit(
             one(c, papers, id=k, project=p, status="published")
         if body.mode == "single_paper_review" and len(scope) > 1:
             raise HTTPException(422, "单篇研读只允许选择一篇")
+        from .accounts import reserve
+
+        reserve(c, user, 18000 if body.live else 0)
         data = {**body.model_dump(), "paper_ids": ids, "scope": scope}
         c.execute(
             runs.insert().values(

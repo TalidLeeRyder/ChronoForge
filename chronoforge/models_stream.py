@@ -7,6 +7,8 @@ import httpx
 
 from .config import load_model_config
 
+GENERATION_TIMEOUT_SECONDS = 300
+
 
 class ModelRequestError(Exception):
     def __init__(self, status, expired=False):
@@ -28,7 +30,9 @@ class ModelAdapter:
         self.config = config or load_model_config()
         self.transport = transport
 
-    async def astream(self, messages, tools=(), max_tokens=1200):
+    async def astream(
+        self, messages, tools=(), max_tokens=1200, *, read_timeout=GENERATION_TIMEOUT_SECONDS
+    ):
         config = self.config
         # OpenAI 使用新字段，保留第三方兼容接口原有的参数约定。
         limit_field = (
@@ -48,7 +52,9 @@ class ModelAdapter:
             )
         calls = {}
         async with (
-            httpx.AsyncClient(transport=self.transport, timeout=45) as client,
+            httpx.AsyncClient(
+                transport=self.transport, timeout=httpx.Timeout(45, read=read_timeout)
+            ) as client,
             client.stream(
                 "POST",
                 config.base_url + "/chat/completions",

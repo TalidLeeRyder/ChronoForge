@@ -6,7 +6,7 @@ const router = createRouter({
   history: createWebHashHistory(),
   routes: [
     { path: "/", redirect: "/chat" },
-    ...["chat", "papers", "memory", "project"].map((name) => ({
+    ...["chat", "papers", "lab", "memory", "project"].map((name) => ({
       path: "/" + name,
       name,
       component: { render: () => null },

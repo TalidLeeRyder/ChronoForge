@@ -23,6 +23,7 @@ dependencies = [
     "tokenizers>=1.0.0",
     "tiktoken>=0.14.0",
     "numpy>=2.5.5",
+    "redis>=5.2,<6",
 ]
 
 [dependency-groups]

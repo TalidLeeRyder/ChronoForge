@@ -524,6 +524,7 @@ def test_expired_key_diagnostic(db, monkeypatch):
 def test_stream_limit_parameter(host, limit_field):
     def reply(request):
         data = json.loads(request.content)
+        assert request.extensions["timeout"]["read"] == 300
         assert data[limit_field] == 1200
         assert set(data) & {"max_tokens", "max_completion_tokens"} == {limit_field}
         return httpx.Response(
@@ -543,3 +544,261 @@ def test_stream_limit_parameter(host, limit_field):
         ]
 
     assert asyncio.run(run()) == ["OK"]
+
+
+@pytest.mark.parametrize(
+    "q,papers,expected",
+    [
+        ("你是谁？", ["d", "p"], "conversation"),
+        ("你是？", [], "conversation"),
+        ("什么是自注意力？", ["d"], "conversation"),
+        ("DLinear 和 PatchTST 的区别？", [], "conversation"),
+        ("这篇论文如何划分数据？", [], "single_paper_review"),
+        ("请总结所选论文", ["d"], "single_paper_review"),
+        ("比较两篇论文", ["d", "p"], "cross_paper_synthesis"),
+        ("请设计对照实验", [], "experiment_design"),
+        ("写交接文档", [], "coding_handoff"),
+        ("分析实验结果", [], "result_analysis"),
+    ],
+)
+def test_auto_intent(q, papers, expected):
+    from chronoforge.graph.router import route
+
+    assert route(q, papers, "auto") == expected
+    assert route(q, papers, "conversation") == "conversation"
+
+
+def test_grounding_and_general_chat(db, monkeypatch):
+    from types import SimpleNamespace
+
+    from chronoforge.graph import research
+    from chronoforge.runtime import context
+
+    prompts = []
+
+    async def generate(messages, emit):
+        prompts.append(messages)
+        return (
+            "文中见 [1]"
+            if "本轮文献片段" in messages[-1]["content"]
+            else "我是 ChronoForge"
+        ), []
+
+    monkeypatch.setattr(research, "generate", generate)
+    monkeypatch.setattr(
+        context,
+        "encoding",
+        lambda: SimpleNamespace(encode_ordinary=list, decode="".join),
+    )
+    with client(db) as c:
+        register(c)
+        p = c.post("projects", json={"title": "test", "cloud": True}).json()["id"]
+        s = c.post(f"projects/{p}/sessions", json={"title": "chat"}).json()["id"]
+        pid = c.post(
+            f"projects/{p}/papers/stage",
+            files={"file": ("demo.pdf", pdf("forecast paperonly"))},
+        ).json()["id"]
+        assert c.post(f"papers/{pid}/publish").status_code == 200
+
+        def send(q, ids):
+            return wait(
+                c,
+                ask(
+                    c,
+                    s,
+                    q,
+                    key=uuid4().hex,
+                    live=True,
+                    include_history=True,
+                    paper_ids=ids,
+                ).json()["run_id"],
+            )
+
+        assert send("forecast", [pid])["sources"]
+        assert (
+            "demo.pdf" in prompts[-1][-1]["content"]
+            and "[序号]" in prompts[-1][0]["content"]
+        )
+        r = send("你是？", [pid])
+        assert r["answer"] == "我是 ChronoForge" and not r["sources"]
+        assert not any(e["type"] == "tool.started" for e in r["events"])
+        assert "[序号]" not in prompts[-1][0]["content"]
+        send("详细说说", [])
+        assert [m["role"] for m in prompts[-1]] == [
+            "system",
+            "user",
+            "assistant",
+            "user",
+        ]
+        assert "paperonly" not in str(prompts[-1])
+        assert send("这篇文章说了什么？", [])["details"]["answer_status"] == "partial"
+        assert len(prompts) == 3
+
+
+def test_followup_metric():
+    from chronoforge.graph.router import followup_query
+
+    assert followup_query("那720步的MAE呢？", Q01) == Q01.replace("96", "720").replace(
+        "MSE", "MAE"
+    )
+    assert followup_query("介绍 MAE", Q01) == "介绍 MAE"
+
+
+def test_pdf_outbox(db, monkeypatch):
+    from chronoforge.experiments import durable as d
+    from chronoforge.experiments.worker import execute
+
+    monkeypatch.setenv("CF_REDIS_URL", "redis://localhost:1")
+    with client(db) as c:
+        p, s, _ = register(c)
+        pid = c.post(
+            f"projects/{p}/papers/stage",
+            files={"file": ("sample.pdf", pdf("forecast"))},
+        ).json()["id"]
+        tid = c.post(f"papers/{pid}/publish").json()["task_id"]
+        assert c.post(f"papers/{pid}/publish").json()["task_id"] == tid
+        t = d.claim(db, tid)
+        d.finish(db, t, execute(db, t))
+        assert c.get(f"tasks/{tid}").json()["status"] == "succeeded"
+        assert "succeeded" in c.get(f"tasks/{tid}/events").text
+        assert c.post(f"papers/{pid}/rollback").status_code == 200
+        assert c.post(f"papers/{pid}/publish").json()["task_id"] != tid
+
+
+def test_lab_feedback(db):
+    from chronoforge.experiments import durable as d
+    from chronoforge.experiments.worker import execute
+
+    def run(resp):
+        tid = resp.json()["task_id"]
+        t = d.claim(db, tid)
+        d.finish(db, t, execute(db, t))
+        return tid
+
+    with client(db) as c:
+        p, _, _ = register(c)
+        url = f"projects/{p}/lab"
+        data = "time,value\n" + "".join(f"{i},{i}\n" for i in range(200))
+        r = c.post(f"projects/{p}/datasets", files={"file": ("x.csv", data)})
+        run(r)
+        did = r.json()["id"]
+        pid = c.post(f"datasets/{did}/plans", json={}).json()["id"]
+        run(c.post(f"plans/{pid}/decision?decision=approve"))
+        state = c.get(url).json()
+        e = state["experiments"][0]
+        assert e["records"]["repeat"]["metrics"]["all"]["mae"] == 1.5
+        assert e["records"]["moving_average"]["metrics"]["all"]["mae"] == 2.5
+        assert e["report"]["status"] == "refuted"
+        child = e["report"]["next_plan"]
+        assert state["plans"][0]["status"] == "proposed"
+        run(c.post(f"plans/{child}/decision?decision=approve"))
+        assert c.get(url).json()["experiments"][0]["report"]["next_plan"] is None
+        template = c.get(f"plans/{pid}/handoff?format=csv").text
+        rows = template.splitlines()
+        preds = "\n".join([rows[0] + ",y_true"] + [x + "0,0" for x in rows[1:]])
+        run(
+            c.post(
+                f"plans/{pid}/upload-predictions", files={"file": ("pred.csv", preds)}
+            )
+        )
+        latest = c.get(url).json()["experiments"][0]
+        assert latest["records"]["external"]["metrics"]["all"]["mae"] == 139.5
+        register(c)
+        for path in [
+            url,
+            f"experiments/{e['id']}/results",
+            f"plans/{pid}/handoff",
+            f"tasks/{e['task']}",
+        ]:
+            assert c.get(path).status_code == 404
+
+
+def test_account_limits(db, monkeypatch):
+    with client(db) as c:
+        p, s, cred = register(c)
+        u = c.get("auth/me").json()["id"]
+        assert c.get("admin/users").status_code == 403
+        monkeypatch.setenv("CF_ADMIN_ID", u)
+        assert (
+            c.patch("admin/users/" + u, json=dict(requests=1, tokens=0)).status_code
+            == 200
+        )
+        assert ask(c, s).is_success
+        assert ask(c, s).is_success
+        assert ask(c, s, key="second").status_code == 429
+        assert c.get("account").json()["used"] == 1
+
+
+def test_concurrent_isolation(db):
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        clients = [stack.enter_context(client(db)) for _ in range(4)]
+        ids = [register(c)[0] for c in clients]
+
+        def probe(i):
+            c = clients[i]
+            resp = c.post(
+                f"projects/{ids[i]}/datasets",
+                files={"file": ("x.csv", f"time,value\n0,{i}")},
+            )
+            assert resp.status_code == 202
+            for j, p in enumerate(ids):
+                for path in ("tasks", "lab", "memories", "papers"):
+                    assert c.get(f"projects/{p}/{path}").status_code == (
+                        200 if j == i else 404
+                    )
+
+        with ThreadPoolExecutor(4) as pool:
+            list(pool.map(probe, range(4)))
+
+
+def test_qdrant_failure(monkeypatch):
+    from chronoforge.literature import retrieve as r
+
+    monkeypatch.setattr(
+        r, "dense", lambda *args: (_ for _ in ()).throw(httpx.ConnectError("offline"))
+    )
+    docs = [{"kind": "text", "id": "ok", "text": "forecast"}]
+    hits, warnings = r.retrieve("forecast", docs, "local:test", strategy="rrf")
+    assert hits == docs and "向量服务异常" in warnings
+
+
+def test_disabled_revokes_existing_ticket(db, monkeypatch):
+    with client(db) as a, client(db) as b:
+        register(a)
+        monkeypatch.setenv("CF_ADMIN_ID", a.get("auth/me").json()["id"])
+        body = {"name": "u" + uuid4().hex[:12], "password": uuid4().hex}
+        uid = a.post("admin/users", json=body).json()["id"]
+        assert b.post("auth/login", json=body).status_code == 200
+        path = "admin/users/" + uid
+        limits = {"tokens": 100, "requests": 2}
+        assert a.patch(path, json={"disabled": True, **limits}).status_code == 200
+        assert b.get("auth/me").status_code == 401
+        assert b.post("auth/login", json=body).status_code == 403
+        assert a.patch(path, json=limits).status_code == 200
+        assert b.get("auth/me").status_code == 401
+
+
+def test_generation_timeout(monkeypatch):
+    from chronoforge.graph import research
+
+    async def run(delay):
+        loop = asyncio.get_running_loop()
+        clock = loop.time
+
+        class SlowModel:
+            config = ModelConfig("test", "dummy", "https://example.invalid")
+
+            async def astream(self, messages, tools):
+                monkeypatch.setattr(loop, "time", lambda: clock() + delay)
+                await asyncio.sleep(0.001)
+                yield "text", "ok"
+
+        monkeypatch.setattr(research, "ModelAdapter", SlowModel)
+        return await research.generate([], lambda *_: None)
+
+    assert asyncio.run(run(299)) == ("ok", [])
+    with pytest.raises(TimeoutError):
+        asyncio.run(run(301))

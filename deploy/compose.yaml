@@ -75,6 +75,7 @@ services:
     env_file: ./model.env
     environment:
       <<: *runtime
+      CF_RESEARCH_STREAM: cf:research
       CF_ADMIN_ID: ${CF_ADMIN_ID:-}
       CF_RERANK_DIR: /opt/reranker
       CF_INVITE: ${CF_INVITE:?required}

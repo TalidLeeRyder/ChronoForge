@@ -7,7 +7,7 @@ out=${1:?provide an absolute output path}
 mkdir -p "$out/build/wheels"
 git archive HEAD chronoforge skills alembic alembic.ini pyproject.toml uv.lock frontend | tar -xf - -C "$out/build"
 cp deploy/Dockerfile "$out/build/"
-cp deploy/{compose.yaml,backup.sh,rebuild_vectors.py,check_lab.py} "$out/"
+cp deploy/{compose.yaml,backup.sh,rebuild_vectors.py,check_lab.py,check_research.py} "$out/"
 for model in embedder reranker; do
   if [[ -d artifacts/$model ]]; then cp -R "artifacts/$model" "$out/"; fi
 done

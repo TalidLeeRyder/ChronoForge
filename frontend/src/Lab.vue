@@ -9,6 +9,8 @@ const lab = ref<any>(),
   busy = ref(false),
   notice = ref("");
 const config = ref({
+  method: "forecast",
+  repair: "median",
   window: 3,
   horizon: 2,
   season: 1,
@@ -205,11 +207,36 @@ function results(id: string): any[] {
           >
         </details>
         <p>
-          按时间切分为训练 60%、验证 20%、封存
-          20%。对比末值重复和移动平均，验证集 MAE 降幅为主指标。
+          按时间切分为训练 60%、验证 20%、封存 20%。以验证集 MAE 降幅为主指标。
+        </p>
+        <div class="actions">
+          <label
+            >实验方法
+            <select v-model="config.method">
+              <option value="forecast">预测对照</option>
+              <option value="hampel">Hampel 清洗</option>
+              <option value="mad">MAD 清洗</option>
+              <option value="iqr">IQR 清洗</option>
+            </select></label
+          >
+          <label v-if="config.method !== 'forecast'"
+            >修复
+            <select v-model="config.repair">
+              <option value="median">局部中位数</option>
+              <option value="linear">线性插值</option>
+              <option value="kalman">卡尔曼估计</option>
+            </select></label
+          >
+        </div>
+        <p v-if="config.method !== 'forecast'">
+          离线清洗按有效观测注入约 10% 尖峰，评估相对未修复数据的 MAE
+          降幅。原始文件保持不变。
         </p>
         <div class="params">
-          <label v-for="(name, key) in labels" :key="key"
+          <label
+            v-for="(name, key) in labels"
+            :key="key"
+            v-show="key !== 'horizon' || config.method === 'forecast'"
             >{{ name }}<input type="number" v-model.number="config[key]"
           /></label>
         </div>
@@ -231,9 +258,14 @@ function results(id: string): any[] {
       >
       <h3>{{ lab.hypotheses.find((h: any) => h.plan === p.id)?.statement }}</h3>
       <p>
-        {{ lab.datasets.find((d: any) => d.id === p.dataset)?.name }} · 预测
-        {{ p.protocol.horizon }} 步 · {{ p.protocol.n }} 个验证点 · 至少
-        {{ p.protocol.min_blocks }} 块 · 95% 区间
+        {{ lab.datasets.find((d: any) => d.id === p.dataset)?.name }} ·
+        {{
+          p.protocol.method && p.protocol.method !== "forecast"
+            ? "离线注入验证"
+            : "预测 " + p.protocol.horizon + " 步"
+        }}
+        · {{ p.protocol.n }} 个验证点 · 至少 {{ p.protocol.min_blocks }} 块 ·
+        95% 区间
       </p>
       <div class="actions">
         <template v-if="p.status === 'proposed'"
@@ -250,13 +282,19 @@ function results(id: string): any[] {
           </button></template
         >
         <a
-          v-for="f in ['json', 'md', 'csv']"
+          v-for="f in p.protocol.method && p.protocol.method !== 'forecast'
+            ? ['json', 'md']
+            : ['json', 'md', 'csv']"
           :key="f"
           :href="root + '/plans/' + p.id + '/handoff?format=' + f"
           :download="'plan-' + p.id + '.' + f"
           >{{ f === "csv" ? "预测模板" : "协议 " + f }}</a
         >
-        <label v-if="p.status === 'approved'"
+        <label
+          v-if="
+            p.status === 'approved' &&
+            (!p.protocol.method || p.protocol.method === 'forecast')
+          "
           >导入预测<input
             type="file"
             hidden
@@ -271,6 +309,12 @@ function results(id: string): any[] {
             >实验 {{ e.id.slice(0, 8) }}</a
           >
         </h3>
+        <p v-if="e.report.detection">
+          精确率 {{ num(e.report.detection.precision) }} · 召回率
+          {{ num(e.report.detection.recall) }} · F1
+          {{ num(e.report.detection.f1) }} · 误报 {{ e.report.detection.fp }} ·
+          漏报 {{ e.report.detection.fn }}
+        </p>
         <p v-if="e.report.reason">
           {{ e.report.reason }} {{ e.report.stop }} · {{ e.report.blocks }} 块
           <span v-if="e.report.interval">

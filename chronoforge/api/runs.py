@@ -12,7 +12,9 @@ from ..runs import append
 from ..storage.db import one, owned, rows
 from ..storage.tables import (
     approvals,
+    datasets,
     events,
+    memories,
     messages,
     papers,
     projects,
@@ -30,6 +32,7 @@ class Ask(Form):
     paper_ids: list[str] = Field(default_factory=list, max_length=8)
     mode: Literal[
         "auto",
+        "autonomous",
         "conversation",
         "single_paper_review",
         "cross_paper_synthesis",
@@ -43,6 +46,9 @@ class Ask(Form):
     sample: bool = False
     sample_scope: list[Literal["D", "P"]] = Field(default_factory=lambda: ["D", "P"])
     live: bool = False
+    dataset_id: str | None = None
+    auto_memory: bool = False
+    memory_ids: list[str] = Field(default_factory=list, max_length=4)
 
 
 class Decision(Form):
@@ -91,8 +97,43 @@ def submit(
             raise HTTPException(422, "单篇研读只允许选择一篇")
         from .accounts import reserve
 
-        reserve(c, user, 18000 if body.live else 0)
-        data = {**body.model_dump(), "paper_ids": ids, "scope": scope}
+        if body.mode != "autonomous" and (
+            body.memory_ids or body.dataset_id or body.auto_memory
+        ):
+            raise HTTPException(422, "请使用自主研究模式")
+        if body.dataset_id:
+            if not one(c, datasets, project=p, id=body.dataset_id)["profile"]:
+                raise HTTPException(409, "请先完成数据诊断")
+        if body.mode == "autonomous" and set(ids) != set(scope):
+            raise HTTPException(403, "自主研究仅接受完整授权的选文范围")
+        revisions = {
+            k: one(c, memories, project=p, owner=user, id=k, state="confirmed")[
+                "revision"
+            ]
+            for k in set(body.memory_ids)
+        }
+        recall_scope = {}
+        if body.auto_memory:
+            if revisions:
+                raise HTTPException(422, "自动检索与手动选择请二选一")
+            recall_scope = dict(
+                c.execute(
+                    select(memories.c.id, memories.c.revision)
+                    .filter_by(project=p, owner=user, state="confirmed")
+                    .order_by(memories.c.created.desc())
+                    .limit(64)
+                ).all()
+            )
+        reserve(
+            c, user, (60000 if body.mode == "autonomous" else 18000) if body.live else 0
+        )
+        data = {
+            **body.model_dump(),
+            "memory_revisions": revisions,
+            "recall_scope": recall_scope,
+            "paper_ids": ids,
+            "scope": scope,
+        }
         c.execute(
             runs.insert().values(
                 id=rid,

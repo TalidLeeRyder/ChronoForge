@@ -1,4 +1,4 @@
-"""仅用于 8766 隔离环境，生成新测试账号和两篇示例论文。"""
+"""仅用于 8766 隔离环境，使用新账号验证预测、对话和清洗。"""
 
 import os
 from uuid import uuid4
@@ -48,6 +48,20 @@ with sync_playwright() as pw:
                 "e=>e.clientWidth>=230 && e.clientHeight>=85"
             )
             snap(f"lab-{w}")
+        p.set_viewport_size({"width": 1360, "height": 840})
+        click("科研对话")
+        p.locator(".more").click()
+        p.get_by_label("研究模式", exact=True).select_option("autonomous")
+        p.get_by_label("本轮自动检索项目记忆并建议更新").check()
+        p.get_by_label("研究数据").select_option(label="趋势示例.csv")
+        click("完成")
+        p.locator("textarea").fill("请用 Hampel 生成清洗实验方案")
+        p.locator("textarea").press("Enter")
+        click("保存为待审清洗计划")
+        p.get_by_text("查看并审批计划", exact=False).first.click()
+        click("批准并运行")
+        p.get_by_text("精确率", exact=False).first.wait_for()
+        snap("cleaning")
         print("lab browser OK")
     finally:
         browser.close()

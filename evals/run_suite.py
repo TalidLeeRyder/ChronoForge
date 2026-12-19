@@ -25,15 +25,15 @@ def digest(files):
 
 
 patterns = {
-    "检索": "overview|qdrant|uploaded_papers",
-    "引用": "metric|private|grounding|papers_and_context",
-    "工具与权限": "runtime|scope",
-    "Agent": "graph|intent|followup|grounding",
-    "记忆与上下文": "history|restart_approval|papers_and_context|lab_feedback",
-    "独立评分": "ts_protocol|lab_feedback",
-    "报告与反馈": "feedback",
-    "隔离与恢复": "streams|restart|interrupted|isolation|account_limits|sse|outbox",
-    "追踪与预算": "tracing|token|stream_limit|account_limits",
+    "检索": "investigate|overview|qdrant|uploaded_papers",
+    "引用": "audit|supervisor|metric|private|grounding|papers_and_context",
+    "工具与权限": "gateway|mcp|runtime|scope",
+    "Agent": "supervisor|autonomous|graph|intent|followup|grounding",
+    "记忆与上下文": "memory|recall_proposal|history|restart_approval|papers_and_context|lab_feedback",
+    "独立评分": "cleaning|ts_protocol|lab_feedback",
+    "报告与反馈": "autonomous|feedback",
+    "隔离与恢复": "cancel_live|streams|restart|interrupted|isolation|account_limits|sse|outbox",
+    "追踪与预算": "gateway|tracing|token|stream_limit|account_limits",
 }
 
 
@@ -103,6 +103,15 @@ def main():
                 if f.is_file()
             ]
         )
+    if "--research" in sys.argv:
+        subprocess.run([sys.executable, "-m", "evals.research_e2e"], check=True)
+        report["research"] = json.loads((out / "research-e2e.json").read_text())
+    if "--compare-profile" in sys.argv:
+        subprocess.run([sys.executable, "-m", "evals.profile_compare"], check=True)
+        report["profile"] = {
+            split: json.loads((out / f"profile-{split}.json").read_text())
+            for split in ("comparison", "holdout")
+        }
     path = out / "scorecard.json"
     prior = json.loads(path.read_text())["dimensions"] if path.exists() else {}
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2))
@@ -117,6 +126,26 @@ def main():
         lines.append(
             f"|{k}|{v['passed']}/{v['cases']}|{v['skipped']}|{prior.get(k, {}).get('passed', '—')}|"
         )
+    if "research" in report:
+        lines.extend(["", "## 真实 PDF 取证（本地模式）", ""])
+        for row in report["research"]:
+            lines.append(f"- {row['question']}  {row['coverage']}，{row['seconds']} 秒")
+    if "profile" in report:
+        lines.extend(
+            [
+                "",
+                "## 项目记忆与历史检索小样本对照",
+                "",
+                "仅比较文本召回，未评估完整 Agent。",
+                "",
+            ]
+        )
+        for split, rows in report["profile"].items():
+            label = "新增题" if split == "holdout" else "调优题"
+            for name in ("ChronoForge", "ResearchClaw"):
+                lines.append(
+                    f"- {label} {name} 首条 {sum(r[name] == 1 for r in rows)}/{len(rows)}，前四 {sum(bool(r[name]) for r in rows)}/{len(rows)}"
+                )
     (out / "scorecard.md").write_text("\n".join(lines) + "\n")
     print(len(tests), report["pytest_ms"], path)
     return run.returncode or int(any(t["status"] == "skipped" for t in tests))

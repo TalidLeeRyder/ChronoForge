@@ -216,6 +216,8 @@ Kind = Literal[
     "experiment",
     "open",
     "preference",
+    "procedure",
+    "episode",
 ]
 
 

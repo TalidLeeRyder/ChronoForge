@@ -47,6 +47,38 @@ const stored =
   props.session && props.project.cloud
     ? sessionStorage.getItem(prefKey(props.session))
     : null;
+const datasets = ref<any[]>([]),
+  memories = ref<any[]>([]),
+  datasetId = ref(""),
+  autoMemory = ref(false),
+  memoryIds = ref<string[]>([]),
+  planId = ref("");
+async function loadResearch() {
+  try {
+    const url = "/projects/" + props.project.id;
+    const [lab, rows] = await Promise.all([
+      api(url + "/lab"),
+      api(url + "/memories"),
+    ]);
+    datasets.value = lab.datasets.filter((d: any) => d.profile);
+    memories.value = rows.filter((m: any) => m.state === "confirmed");
+  } catch (e) {
+    report(e);
+  }
+}
+async function proposeStudy() {
+  const details = run.value?.details;
+  if (!details?.dataset || !details.draft) return;
+  try {
+    const res = await api(
+      "/datasets/" + details.dataset + "/plans",
+      details.draft,
+    );
+    planId.value = res.id;
+  } catch (e) {
+    report(e);
+  }
+}
 const includeHistory = ref(stored === "history");
 const composer = ref<HTMLFormElement>();
 const editor = ref<HTMLTextAreaElement>();
@@ -73,6 +105,17 @@ const q = ref(""),
   show = ref(false),
   remember = ref("");
 watch(q, () => nextTick(resize));
+watch(mode, (v) => {
+  datasetId.value = "";
+  autoMemory.value = false;
+  memoryIds.value = [];
+  if (v === "autonomous") loadResearch();
+});
+watch(live, () => {
+  datasetId.value = "";
+  autoMemory.value = false;
+  memoryIds.value = [];
+});
 const room = ref<Room>(),
   run = ref<Run>(),
   feed = ref<HTMLElement>(),
@@ -88,7 +131,18 @@ const last = () =>
 const active = computed(() =>
   ["running", "queued", "waiting_approval"].includes(run.value?.status ?? ""),
 );
+const streamFailure = computed(() => {
+  const code = run.value?.events.find((e) => e.type === "run.failed")?.payload
+    .error;
+  if (code === "OutputLimitError") return "已达到模型输出上限，请分段提问。";
+  if (code === "TimeoutError" || code === "ReadTimeout")
+    return "模型生成超时，请稍后重试。";
+  if (code === "ConnectionError" || code === "RemoteProtocolError")
+    return "模型连接中断，请稍后重试。";
+  return "";
+});
 const failure = computed(() => {
+  if (streamFailure.value) return streamFailure.value;
   const detail = run.value?.events.find(
     (e) => e.type === "run.failed",
   )?.payload;
@@ -100,6 +154,16 @@ const failure = computed(() => {
 const pending = computed(() => active.value || busy.value);
 const nodes: Record<string, string> = {
   plan: "路由与计划",
+  supervise: "研究主管",
+  hypothesis: "提出假设",
+  observe: "工具执行",
+  critic: "独立审查",
+  report: "整理报告",
+  inspect_dataset: "诊断数据",
+  read_results: "读取实测结果",
+  method_guide: "查阅方法",
+  draft_plan: "拟定假设",
+  read_paper: "阅读论文",
   read: "原文检索",
   validate: "证据核验",
   write: "整理回答",
@@ -108,6 +172,18 @@ const nodes: Record<string, string> = {
   literature_compare: "跨篇比较",
 };
 const labels: Record<string, string> = {
+  "mcp.read": "MCP 取证",
+  "memory.proposed": "已生成记忆建议，请在研究记忆中确认",
+  "memory.recalled": "项目记忆检索",
+  "agent.schedule": "本轮工具顺序",
+  "agent.request": "请求模型",
+  "agent.usage": "推理完成",
+  "agent.plan": "研究步骤",
+  "agent.observed": "工具结果",
+  "agent.context": "上下文",
+  "agent.replan": "补充取证",
+  "agent.review": "证据审查",
+  "agent.degraded": "回退到本地",
   "run.queued": "已排队",
   "run.running": "开始运行",
   "node.started": "执行中",
@@ -116,7 +192,7 @@ const labels: Record<string, string> = {
   "tool.denied": "拒绝",
   "tool.succeeded": "成功",
   "tool.failed": "失败",
-  "paper.coverage":"阅读范围",
+  "paper.coverage": "阅读范围",
   "tool.started": "开始调用",
   "run.succeeded": "运行完成",
   "model.completed": "模型返回",
@@ -125,7 +201,7 @@ const labels: Record<string, string> = {
   "approval.requested": "待审批",
   "approval.resolved": "已审批",
   "artifact.created": "查看检索产物",
-  "skill.loaded": "已加载比较技能",
+  "skill.loaded": "已加载技能",
   "run.cancelled": "已取消",
   "run.interrupted": "中断",
 };
@@ -247,6 +323,13 @@ async function send() {
       question: text,
       mode: mode.value,
       paper_ids: selected.value,
+      ...(mode.value === "autonomous"
+        ? {
+            dataset_id: datasetId.value || null,
+            memory_ids: memoryIds.value,
+            auto_memory: autoMemory.value,
+          }
+        : {}),
       live: live.value,
       remember: remember.value,
       include_history: live.value && includeHistory.value,
@@ -268,6 +351,10 @@ async function send() {
       );
     else sessionStorage.removeItem(prefKey(id));
     q.value = "";
+    planId.value = "";
+    autoMemory.value = false;
+    memoryIds.value = [];
+    datasetId.value = "";
     remember.value = "";
     open.value = false;
     retryBody = "";
@@ -364,9 +451,30 @@ function suggest(i: number) {
             </button>
           </article>
           <article v-if="run && active" class="prose">
-            <small><Activity />{{ statuses[run.status] }}</small>
+            <small
+              ><Activity />{{ statuses[run.status] }} ·
+              {{ labels[run.events.at(-1)?.type || ""] || "准备中" }}</small
+            >
             <div v-html="markdown(run.answer)"></div>
           </article>
+          <article
+            v-if="run?.status === 'failed' && streamFailure && run.answer"
+            class="prose"
+          >
+            <small><Activity /> 未完成的回答 · 引用未经核验</small>
+            <div v-html="markdown(run.answer)"></div>
+          </article>
+          <div
+            v-if="run?.status === 'succeeded' && run.details.draft"
+            class="actions"
+          >
+            <button v-if="!planId" class="primary" @click="proposeStudy">
+              保存为待审清洗计划
+            </button>
+            <RouterLink v-else to="/lab"
+              >查看并审批计划 {{ planId.slice(0, 8) }} →</RouterLink
+            >
+          </div>
           <div v-if="run?.approval" class="card">
             <strong>将这项决定写入研究记忆？</strong>
             <p>{{ run.approval }}</p>
@@ -404,13 +512,59 @@ function suggest(i: number) {
                 ><SlidersHorizontal />研究模式<select
                   v-model="mode"
                   aria-label="研究模式"
-                  @change="closePanel"
+                  @change="mode !== 'autonomous' && closePanel()"
                 >
                   <option v-for="(label, k) in modes" :key="k" :value="k">
                     {{ label }}
                   </option>
                 </select></label
               >
+              <template v-if="mode === 'autonomous'">
+                <p>
+                  {{
+                    live
+                      ? "在线研究会多次调用模型。本轮所选记忆、数据摘要和指标将发送给模型。"
+                      : "本地研究使用规则取证，数据留在服务端。"
+                  }}
+                </p>
+                <label class="mode-choice"
+                  >数据<select aria-label="研究数据" v-model="datasetId">
+                    <option value="">不使用</option>
+                    <option v-for="d in datasets" :value="d.id" :key="d.id">
+                      {{ d.name }}
+                    </option>
+                  </select></label
+                >
+                <label class="check"
+                  ><input
+                    type="checkbox"
+                    v-model="autoMemory"
+                    @change="memoryIds = []"
+                  />本轮自动检索项目记忆并建议更新</label
+                >
+                <p v-if="autoMemory">
+                  从最近 64 条已确认记忆中选取最多 4 条。{{
+                    live ? "匹配内容将发送给在线模型。" : ""
+                  }}新建议需在研究记忆中确认。
+                </p>
+                <template v-else>
+                  <strong v-if="memories.length">本轮记忆 · 最多 4 条</strong>
+                  <label class="check" v-for="m in memories" :key="m.id"
+                    ><input
+                      type="checkbox"
+                      v-model="memoryIds"
+                      :value="m.id"
+                      :disabled="
+                        memoryIds.length >= 4 && !memoryIds.includes(m.id)
+                      "
+                    />{{ m.content.slice(0, 65) }}</label
+                  >
+                </template>
+                <div class="between">
+                  <RouterLink to="/lab">管理数据</RouterLink
+                  ><button type="button" @click="closePanel">完成</button>
+                </div>
+              </template>
               <button
                 type="button"
                 @click="
@@ -474,6 +628,14 @@ function suggest(i: number) {
               title="恢复自动路由"
             >
               {{ modes[mode] }}<X />
+            </button>
+            <button
+              v-if="datasetId || memoryIds.length || autoMemory"
+              type="button"
+              @click="panel = 'tools'"
+            >
+              {{ datasets.find((d) => d.id === datasetId)?.name }} ·
+              {{ autoMemory ? "自动检索记忆" : memoryIds.length + " 条记忆" }}
             </button>
             <button
               v-if="selected.length"
@@ -635,8 +797,52 @@ function suggest(i: number) {
             >
             <div v-else>
               {{ nodes[e.payload.name] || "" }} {{ labels[e.type] || e.type }}
-              <span v-if="e.type==='paper.coverage'">{{e.payload.strategy}} · 扫描 {{e.payload.pages}} 页，候选覆盖 {{e.payload.selected}} 页 {{e.payload.sections?' / '+e.payload.sections+' 节':''}}</span>
-              {{ e.payload.total_tokens ?? e.payload.error ?? "" }}
+              <span v-if="e.type === 'paper.coverage'"
+                >{{ e.payload.strategy }} · 扫描
+                {{ e.payload.pages }} 页，候选覆盖 {{ e.payload.selected }} 页
+                {{
+                  e.payload.sections ? " / " + e.payload.sections + " 节" : ""
+                }}</span
+              >
+              <span v-if="e.type === 'agent.usage'"
+                >{{ e.payload.model }} · {{ e.payload.duration_ms }} ms ·
+                首次输出 {{ e.payload.first_ms ?? "未知" }} ms ·
+                {{ e.payload.total_tokens ?? "未知" }} tokens
+                {{
+                  e.payload.cost_usd != null
+                    ? "· $" + e.payload.cost_usd.toFixed(5)
+                    : ""
+                }}</span
+              >
+              <span v-else-if="e.type === 'mcp.read'"
+                >{{ e.payload.tool }} · {{ e.payload.count }} 条 ·
+                {{ e.payload.snapshot.slice(0, 10) }}</span
+              >
+              <span v-else-if="e.type === 'memory.recalled'"
+                >{{ e.payload.strategy }} · {{ e.payload.count }} 条</span
+              >
+              <span
+                v-else-if="
+                  e.type === 'agent.plan' || e.type === 'agent.schedule'
+                "
+                >{{
+                  e.payload.steps.map((x: string) => nodes[x] || x).join(" → ")
+                }}</span
+              >
+              <span v-else-if="e.type === 'agent.observed'"
+                >{{ e.payload.role }} · {{ e.payload.ms }} ms ·
+                {{ e.payload.hits }} 段</span
+              >
+              <span v-else-if="e.type === 'agent.context'"
+                >{{ e.payload.stage }} · {{ e.payload.tokens }} tokens</span
+              >
+              <span v-else-if="e.type === 'agent.review'"
+                >第 {{ e.payload.attempt }} 次 ·
+                {{ e.payload.issues }} 个问题</span
+              >
+              <span v-else>{{
+                e.payload.total_tokens ?? e.payload.error ?? ""
+              }}</span>
             </div>
           </div></template
         >

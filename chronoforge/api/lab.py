@@ -70,6 +70,8 @@ def listing(p: str, request: Request, user=User):
 
 
 class Proposal(Form):
+    method: Literal["forecast", "hampel", "mad", "iqr"] = "forecast"
+    repair: Literal["linear", "median", "kalman"] = "median"
     horizon: int = Field(2, ge=1, le=96)
     window: int = Field(3, ge=2, le=128)
     season: int = Field(1, ge=1, le=365)
@@ -87,6 +89,8 @@ def propose(did: str, body: Proposal, request: Request, user=User):
         if not ds["profile"]:
             raise HTTPException(409, "请先完成诊断")
         spec = body.model_dump()
+        if spec["method"] != "forecast":
+            spec["horizon"] = 1
         try:
             truth, _, cut = freeze(parse(db.read(ds["digest"])), spec)
         except ValueError as e:
@@ -101,12 +105,23 @@ def propose(did: str, body: Proposal, request: Request, user=User):
             protocol="v1 · UTC / integer · disjoint origins · observed targets · trailing observed mean · 500 block bootstrap 95% seed 42 · upper <= 0 refutes",
             reviewed=False,
         )
+        if spec["method"] != "forecast":
+            spec.update(
+                protocol="clean-v1 · 每序列验证段有效观测随机注入 floor(10%)，至少一点，seed 42，幅度 ±8×max(训练标准差,训练中位数绝对值×1%,1e-6)。离线清洗允许使用验证段邻点，封存段不参与。连续有效观测按行排列。",
+                primary="corrupted MAE minus repaired MAE",
+            )
         prior = rows(c, plans, project=ds["project"], dataset=did)
         duplicate = next(
             (
                 v
                 for v in prior
-                if all(v["protocol"].get(k) == spec[k] for k in body.model_dump())
+                if all(
+                    v["protocol"].get(
+                        k, {"method": "forecast", "repair": "median"}.get(k)
+                    )
+                    == spec[k]
+                    for k in body.model_dump()
+                )
                 and v["status"] != "rejected"
             ),
             None,
@@ -180,6 +195,9 @@ def handoff(
     with db.tx() as c:
         plan = owned(c, plans, pid, user)
         ds = one(c, datasets, id=plan["dataset"], project=plan["project"])
+    cleaning = plan["protocol"].get("method", "forecast") != "forecast"
+    if cleaning and format == "csv":
+        raise HTTPException(409, "清洗实验不导入预测")
     if format == "csv":
         truth, _, _ = freeze(parse(db.read(ds["digest"])), plan["protocol"])
         out = io.StringIO()
@@ -191,7 +209,9 @@ def handoff(
     data = dict(
         plan=plan,
         columns=[*KEY, "y_pred"],
-        instructions="每个起点只能使用当时可见历史，输出原尺度预测；服务器独立核验真值。",
+        instructions="使用冻结污染规则做离线修复，独立评分后核对误报和漏报。"
+        if cleaning
+        else "每个起点只能使用当时可见历史，输出原尺度预测；服务器独立核验真值。",
     )
     if format == "md":
         return Response(
@@ -209,6 +229,8 @@ def predictions(pid: str, file: UploadFile, request: Request, user=User):
     db = request.app.state.db
     with db.tx() as c:
         plan = owned(c, plans, pid, user)
+        if plan["protocol"].get("method", "forecast") != "forecast":
+            raise HTTPException(409, "清洗实验不导入预测")
         if plan["status"] != "approved":
             raise HTTPException(409, "需要审批")
         checksum = db.put(get_file(file))

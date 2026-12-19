@@ -49,13 +49,21 @@ export type Run = {
   answer: string;
   approval?: string;
   events: EventRow[];
-  details: { mode?: string; warnings?: string[]; answer_status?: string };
+  details: {
+    draft?: { method: string; window: number; repair: string };
+    dataset?: string;
+    verified?: boolean;
+    mode?: string;
+    warnings?: string[];
+    answer_status?: string;
+  };
   sources: Chunk[];
 };
 export const sample =
   "查 D 论文表 2，DLinear 在 ETTh1 多变量预测 96 步的 MSE 是多少？";
 export const modes: Record<string, string> = {
   auto: "自动路由",
+  autonomous: "自主研究",
   conversation: "科研对话",
   single_paper_review: "单篇研读",
   cross_paper_synthesis: "跨篇对比",

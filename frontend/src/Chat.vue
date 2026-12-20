@@ -2,7 +2,8 @@
 import { watch, ref, onMounted, onUnmounted, nextTick, computed } from "vue";
 import {
   ArrowUp,
-  Activity,
+  LoaderCircle,
+  CircleAlert,
   Plus,
   Cloud,
   HardDrive,
@@ -35,13 +36,25 @@ import {
   type EventRow,
   type Chunk,
 } from "./api";
+import MenuButton from "./MenuButton.vue";
+import Landscape from "./Landscape.vue";
+const show = defineModel<boolean>("show", { required: true });
+const modeItems = Object.entries(modes).map(([value, label]) => ({
+  value,
+  label,
+}));
+const datasetItems = computed(() => [
+  { value: "", label: "不使用" },
+  ...datasets.value.map((d) => ({ value: d.id, label: d.name })),
+]);
 const props = defineProps<{
   project: Project;
   session: string;
+  archived: boolean;
   papers: Paper[];
 }>();
 const selected = defineModel<string[]>("selected", { required: true });
-const emit = defineEmits<{ opened: [id: string]; refresh: [] }>();
+const emit = defineEmits<{ opened: [id: string]; refresh: []; restore: [] }>();
 const prefKey = (id: string) => "cf_chat:" + props.project.id + ":" + id;
 const stored =
   props.session && props.project.cloud
@@ -84,8 +97,30 @@ const composer = ref<HTMLFormElement>();
 const editor = ref<HTMLTextAreaElement>();
 const panel = ref<"tools" | "papers" | "model" | null>(null);
 function outside(event: Event) {
+  if ((event.target as Element)?.closest(".flyout")) return;
   if (!composer.value?.contains(event.target as Node)) panel.value = null;
 }
+const panelHeight = ref(360);
+function placePanel() {
+  const form = composer.value;
+  if (!form || !panel.value) return;
+  const top = form.closest(".conversation")?.getBoundingClientRect().top ?? 0;
+  panelHeight.value = Math.min(
+    380,
+    form.getBoundingClientRect().top - top - 14,
+  );
+}
+watch(panel, async (value, _, onCleanup) => {
+  if (!value || !composer.value) return;
+  const observer = new ResizeObserver(placePanel);
+  observer.observe(composer.value);
+  onCleanup(() => observer.disconnect());
+  await nextTick();
+  placePanel();
+  composer.value
+    ?.querySelector<HTMLElement>(".popup button, .popup input")
+    ?.focus({ preventScroll: true });
+});
 function resize() {
   const el = editor.value;
   if (!el) return;
@@ -102,7 +137,6 @@ const q = ref(""),
   live = ref(!!stored),
   busy = ref(false),
   open = ref(false),
-  show = ref(false),
   remember = ref("");
 watch(q, () => nextTick(resize));
 watch(mode, (v) => {
@@ -120,10 +154,19 @@ const room = ref<Room>(),
   run = ref<Run>(),
   feed = ref<HTMLElement>(),
   focus = ref<Chunk>();
+watch(show, (visible) => {
+  if (!visible) focus.value = undefined;
+});
 let source: EventSource | undefined,
   disposed = false,
   retries = 0,
   timer: number | undefined;
+const atBottom = ref(true);
+function trackPosition() {
+  const el = feed.value;
+  if (el)
+    atBottom.value = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+}
 const last = () =>
   nextTick(() => {
     if (feed.value) feed.value.scrollTop = feed.value.scrollHeight;
@@ -159,6 +202,9 @@ const nodes: Record<string, string> = {
   observe: "工具执行",
   critic: "独立审查",
   report: "整理报告",
+  constraints: "约束检查",
+  suggest_memory: "提出记忆建议",
+  search_memory: "检索记忆",
   inspect_dataset: "诊断数据",
   read_results: "读取实测结果",
   method_guide: "查阅方法",
@@ -235,15 +281,17 @@ async function restore() {
 }
 onMounted(() => {
   document.addEventListener("pointerdown", outside);
+  window.addEventListener("resize", placePanel);
   restore().catch(report);
 });
 onUnmounted(() => {
   document.removeEventListener("pointerdown", outside);
+  window.removeEventListener("resize", placePanel);
   disposed = true;
   source?.close();
   window.clearTimeout(timer);
 });
-async function watchRun(id: string) {
+async function watchRun(id: string, follow = true) {
   source?.close();
   const r = await api<Run>("/runs/" + id);
   if (disposed) return;
@@ -251,7 +299,7 @@ async function watchRun(id: string) {
   if (!["running", "queued"].includes(r.status)) {
     room.value = await api("/sessions/" + props.session);
     emit("refresh");
-    last();
+    if (follow || atBottom.value) last();
     return;
   }
   const es = new EventSource(
@@ -298,27 +346,32 @@ async function watchRun(id: string) {
       ) {
         es.close();
         source = undefined;
-        watchRun(id).catch(report);
+        watchRun(id, false).catch(report);
       }
-      last();
+      if (atBottom.value) last();
     });
   }
 }
 let retryKey = "",
-  retryBody = "";
+  retryBody = "",
+  draftSession = "";
 async function send() {
   const text = q.value.trim();
-  if (!text || pending.value) return;
+  if (!text || pending.value || props.archived) return;
   busy.value = true;
   panel.value = null;
   try {
-    const id =
-      props.session ||
-      (
-        await api("/projects/" + props.project.id + "/sessions", {
+    if (!props.session && !draftSession) {
+      const created = await api<Room>(
+        "/projects/" + props.project.id + "/sessions",
+        {
           title: "新会话",
-        })
-      ).id;
+        },
+      );
+      draftSession = created.id;
+    }
+    const id = props.session || draftSession;
+    if (disposed) return;
     const body = {
       question: text,
       mode: mode.value,
@@ -344,6 +397,7 @@ async function send() {
       "POST",
       retryKey,
     );
+    if (disposed) return;
     if (live.value)
       sessionStorage.setItem(
         prefKey(id),
@@ -366,6 +420,7 @@ async function send() {
     await watchRun(receipt.run_id);
     last();
   } catch (e) {
+    if (draftSession) emit("refresh");
     report(e);
   } finally {
     busy.value = false;
@@ -400,40 +455,40 @@ function suggest(i: number) {
   }
   mode.value = ["auto", "cross_paper_synthesis", "experiment_design"][i];
   q.value = suggestions[i].text;
+  nextTick(() => editor.value?.focus());
 }
+const welcome = computed(
+  () =>
+    !props.archived &&
+    !room.value?.messages.length &&
+    (!props.session || !!room.value),
+);
+const selectedContext = computed(() =>
+  [
+    datasets.value.find((d) => d.id === datasetId.value)?.name,
+    autoMemory.value
+      ? "自动检索记忆"
+      : memoryIds.value.length
+        ? memoryIds.value.length + " 条记忆"
+        : "",
+  ]
+    .filter(Boolean)
+    .join(" · "),
+);
 </script>
 <template>
   <div class="chat">
-    <section class="conversation">
-      <div class="chat-head">
-        <strong>{{ room?.title ?? "新会话" }}</strong><button
-          @click="show = !show"
-          title="查看执行记录"
-        >
-          <PanelRight /> 研究记录
-        </button>
+    <section class="conversation" :class="{ welcome }">
+      <div v-if="welcome" class="intro">
+        <Landscape />
+        <h1>今天想研究什么？</h1>
       </div>
-      <div class="feed" ref="feed">
-        <section v-if="!room?.messages.length" class="empty">
-          <div class="emblem"><Activity /></div>
-          <p class="eyebrow">RESEARCH DESK</p>
-          <h1>今天想研究什么？</h1>
-          <p class="muted">从论文中的一个数字、一组对比或一个新假设开始。</p>
-          <div class="ideas">
-            <button
-              v-for="(item, i) in suggestions"
-              :key="item.title"
-              @click="suggest(i)"
-            >
-              <component :is="item.icon" /><strong>{{ item.title }}</strong
-              ><span>{{ item.hint }}</span>
-            </button>
-          </div>
-        </section>
-        <div class="thread" v-else>
+      <div v-else class="feed" ref="feed" @scroll="trackPosition">
+        <div class="thread" v-if="room?.messages.length">
           <article v-for="m in room.messages" :key="m.id" :class="m.role">
             <small v-if="m.role === 'assistant'"
-              ><Activity /> ChronoForge</small
+              ><img src="./mark.svg" alt="" width="19" height="19" />
+              ChronoForge</small
             >
             <div
               v-if="m.role === 'assistant'"
@@ -452,7 +507,7 @@ function suggest(i: number) {
           </article>
           <article v-if="run && active" class="prose">
             <small
-              ><Activity />{{ statuses[run.status] }} ·
+              ><LoaderCircle class="working" />{{ statuses[run.status] }} ·
               {{ labels[run.events.at(-1)?.type || ""] || "准备中" }}</small
             >
             <div v-html="markdown(run.answer)"></div>
@@ -461,7 +516,7 @@ function suggest(i: number) {
             v-if="run?.status === 'failed' && streamFailure && run.answer"
             class="prose"
           >
-            <small><Activity /> 未完成的回答 · 引用未经核验</small>
+            <small><CircleAlert /> 未完成的回答 · 引用未经核验</small>
             <div v-html="markdown(run.answer)"></div>
           </article>
           <div
@@ -496,29 +551,42 @@ function suggest(i: number) {
           </button>
         </div>
       </div>
-      <div class="compose-wrap">
+      <div v-if="archived" class="archived-info">
+        此会话已归档<button class="secondary" @click="emit('restore')">
+          取消归档
+        </button>
+      </div>
+      <div class="compose-wrap" v-else>
         <form
           class="compose"
           ref="composer"
           @submit.prevent="send"
           @keydown.esc.prevent="closePanel"
         >
-          <div v-if="panel" class="popup" :class="{ right: panel === 'model' }">
+          <div
+            v-if="panel"
+            class="popup"
+            :style="{ '--panel-height': panelHeight + 'px' }"
+            :class="{ right: panel === 'model', floating: panelHeight < 152 }"
+          >
             <template v-if="panel === 'tools'">
               <button type="button" @click="panel = 'papers'">
                 <FileText />选择论文<span>{{ selected.length || "" }}</span>
               </button>
-              <label class="mode-choice"
-                ><SlidersHorizontal />研究模式<select
+              <div class="mode-choice">
+                <SlidersHorizontal />研究模式
+                <MenuButton
+                  label="研究模式"
+                  align="end"
+                  :items="modeItems"
                   v-model="mode"
-                  aria-label="研究模式"
-                  @change="mode !== 'autonomous' && closePanel()"
-                >
-                  <option v-for="(label, k) in modes" :key="k" :value="k">
-                    {{ label }}
-                  </option>
-                </select></label
-              >
+                  @choose="
+                    (v) => {
+                      if (v !== 'autonomous') closePanel();
+                    }
+                  "
+                />
+              </div>
               <template v-if="mode === 'autonomous'">
                 <p>
                   {{
@@ -527,14 +595,14 @@ function suggest(i: number) {
                       : "本地研究使用规则取证，数据留在服务端。"
                   }}
                 </p>
-                <label class="mode-choice"
-                  >数据<select aria-label="研究数据" v-model="datasetId">
-                    <option value="">不使用</option>
-                    <option v-for="d in datasets" :value="d.id" :key="d.id">
-                      {{ d.name }}
-                    </option>
-                  </select></label
-                >
+                <div class="mode-choice">
+                  数据<MenuButton
+                    label="研究数据"
+                    align="end"
+                    :items="datasetItems"
+                    v-model="datasetId"
+                  />
+                </div>
                 <label class="check"
                   ><input
                     type="checkbox"
@@ -577,12 +645,15 @@ function suggest(i: number) {
               </button>
             </template>
             <template v-else-if="panel === 'papers'">
-              <strong>本轮可用的论文</strong>
+              <strong>本轮可用的论文 · 最多 8 篇</strong>
               <p v-if="!papers.length">请先在论文库上传并发布 PDF。</p>
               <label v-for="b in papers" :key="b.id" class="check"
-                ><input type="checkbox" v-model="selected" :value="b.id" />{{
-                  b.title
-                }}</label
+                ><input
+                  type="checkbox"
+                  v-model="selected"
+                  :value="b.id"
+                  :disabled="selected.length >= 8 && !selected.includes(b.id)"
+                />{{ b.title }}</label
               >
               <div class="between">
                 <RouterLink to="/papers"><Library />论文库</RouterLink
@@ -634,8 +705,7 @@ function suggest(i: number) {
               type="button"
               @click="panel = 'tools'"
             >
-              {{ datasets.find((d) => d.id === datasetId)?.name }} ·
-              {{ autoMemory ? "自动检索记忆" : memoryIds.length + " 条记忆" }}
+              <span class="truncate">{{ selectedContext }}</span>
             </button>
             <button
               v-if="selected.length"
@@ -686,10 +756,12 @@ function suggest(i: number) {
               aria-label="消息"
               @focus="panel = null"
               v-model="q"
-              :disabled="pending"
+              :disabled="pending || (!!session && !room)"
               rows="1"
               maxlength="3000"
-              placeholder="输入消息…"
+              :placeholder="
+                welcome ? '输入问题，或点击 ＋ 选择论文…' : '输入消息…'
+              "
               @keydown.enter.exact="
                 (e) => {
                   if (!e.isComposing) {
@@ -724,24 +796,34 @@ function suggest(i: number) {
               v-else
               class="send"
               title="发送"
-              :disabled="!q.trim() || busy"
+              :disabled="!q.trim() || busy || (!!session && !room)"
             >
               <ArrowUp />
             </button>
           </div>
         </form>
       </div>
+      <div v-if="welcome" class="ideas">
+        <button
+          v-for="(item, i) in suggestions"
+          :key="item.title"
+          :title="item.hint"
+          @click="suggest(i)"
+        >
+          <component :is="item.icon" /><span>{{ item.title }}</span>
+        </button>
+      </div>
     </section>
+    <div v-if="show" class="inspector-veil" @click="show = false"></div>
     <section class="inspector" :class="{ visible: show }">
       <div class="chat-head">
         <strong>研究记录</strong
         ><button
-          @click="
-            show = false;
-            focus = undefined;
-          "
+          class="icon-button"
+          aria-label="收起研究记录"
+          @click="show = false"
         >
-          收起
+          <X />
         </button>
       </div>
       <div class="inspect-content">

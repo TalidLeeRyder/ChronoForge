@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import Modal from "./Modal.vue";
+import MenuButton from "./MenuButton.vue";
 import { onMounted, ref } from "vue";
 import { Plus, Search, Upload } from "lucide-vue-next";
 import { api, report, upload, statuses, type Project } from "./api";
@@ -60,19 +62,41 @@ function create() {
     content.value = "";
   });
 }
-function change(m: any, state: string) {
-  const value =
-    state === "proposed"
-      ? prompt("修订记忆，需重新确认", m.content)
-      : m.content;
-  if (!value) return;
-  work(() =>
-    api(
+const editing = ref<{ id: string; content: string; revision: number }>();
+const draft = ref(""),
+  revoke = ref(false),
+  problem = ref("");
+function edit(m: typeof editing.value, remove = false) {
+  editing.value = m;
+  draft.value = m?.content ?? "";
+  revoke.value = remove;
+  problem.value = "";
+}
+async function change(
+  m: { id: string; revision: number; content: string },
+  state: string,
+) {
+  if (busy.value) return;
+  busy.value = true;
+  try {
+    await api(
       "/memories/" + m.id,
-      { content: value, state, expected_revision: m.revision },
+      {
+        content: state === "proposed" ? draft.value.trim() : m.content,
+        state,
+        expected_revision: m.revision,
+      },
       "PATCH",
-    ),
-  );
+    );
+    editing.value = undefined;
+    await refresh();
+  } catch (e) {
+    if (editing.value)
+      problem.value = e instanceof Error ? e.message : String(e);
+    else report(e);
+  } finally {
+    busy.value = false;
+  }
 }
 function add() {
   const f = file.value?.files?.[0];
@@ -90,7 +114,6 @@ function search() {
 </script>
 <template>
   <section class="page">
-    <p class="eyebrow">RESEARCH MEMORY</p>
     <h1>研究记忆</h1>
     <div class="tabs">
       <button :class="{ chosen: !privateTab }" @click="privateTab = false">
@@ -112,11 +135,14 @@ function search() {
           placeholder="记录一条研究目标、决策或待验证的假设…"
         ></textarea>
         <div class="between">
-          <select v-model="kind">
-            <option v-for="(label, k) in kinds" :key="k" :value="k">
-              {{ label }}
-            </option></select
-          ><button class="primary" :disabled="busy"><Plus />添加记忆</button>
+          <MenuButton
+            label="记忆类型"
+            v-model="kind"
+            :items="
+              Object.entries(kinds).map(([value, label]) => ({ value, label }))
+            "
+          />
+          <button class="primary" :disabled="busy"><Plus />添加记忆</button>
         </div>
       </form>
       <div class="card" v-for="m in records" :key="m.id">
@@ -138,8 +164,8 @@ function search() {
             版本历史
           </button>
           <template v-if="m.state !== 'revoked'"
-            ><button @click="change(m, 'proposed')">修订</button
-            ><button @click="change(m, 'revoked')">撤销</button
+            ><button @click="edit(m)">修订</button
+            ><button @click="edit(m, true)">撤销</button
             ><button
               class="chosen"
               v-if="m.state === 'proposed'"
@@ -150,17 +176,55 @@ function search() {
           >
         </div>
       </div>
-      <div v-if="versions.length" class="overlay" @click.self="versions = []">
-        <div class="dialog">
-          <h3>版本历史</h3>
-          <p v-for="v in versions" :key="v.id">
-            v{{ v.revision }} · {{ statuses[v.snapshot.state] }} ·
-            {{ v.snapshot.content }}
-          </p>
-          <button @click="versions = []">关闭</button>
-        </div>
-      </div></template
-    >
+      <Modal v-if="versions.length" title="版本历史" @close="versions = []">
+        <article v-for="v in versions" :key="v.revision" class="revision">
+          <small>v{{ v.revision }} · {{ statuses[v.snapshot.state] }}</small>
+          <p class="excerpt">{{ v.snapshot.content }}</p>
+        </article>
+      </Modal>
+      <Modal
+        v-if="editing"
+        :title="revoke ? '撤销记忆？' : '修订记忆'"
+        :busy="busy"
+        @close="editing = undefined"
+      >
+        <form
+          @submit.prevent="change(editing, revoke ? 'revoked' : 'proposed')"
+        >
+          <p v-if="revoke">撤销后，这条记忆将不再参与检索。</p>
+          <p v-if="revoke" class="excerpt">{{ editing.content }}</p>
+          <template v-else>
+            <textarea
+              aria-label="记忆内容"
+              v-model="draft"
+              rows="6"
+              maxlength="4000"
+              required
+              autofocus
+            ></textarea>
+            <p class="muted">修改后需要重新确认，历史版本将保留。</p>
+          </template>
+          <p v-if="problem" role="alert" class="danger">{{ problem }}</p>
+          <div class="actions">
+            <button
+              type="button"
+              class="secondary"
+              :autofocus="revoke"
+              @click="editing = undefined"
+              :disabled="busy"
+            >
+              取消
+            </button>
+            <button
+              :class="revoke ? 'destructive' : 'primary'"
+              :disabled="busy || !draft.trim()"
+            >
+              {{ revoke ? "撤销记忆" : "保存修订" }}
+            </button>
+          </div>
+        </form>
+      </Modal>
+    </template>
     <template v-else
       ><p class="muted">
         用于导师批注和科研笔记。仅在本地检索，不能作为论文证据。

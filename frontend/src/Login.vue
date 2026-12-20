@@ -81,10 +81,9 @@ function curve(i: number) {
     </section>
     <section class="signin">
       <form @submit.prevent="login">
-        <p class="eyebrow">WORKSPACE</p>
         <h2>{{ signup ? "创建研究账号" : "登录工作台" }}</h2>
         <p class="muted">
-          {{ signup ? "使用本地服务的邀请码注册" : "继续你的时序研究" }}
+          {{ signup ? "使用管理员提供的邀请码注册" : "继续你的时序研究" }}
         </p>
         <label
           >用户名
@@ -117,7 +116,7 @@ function curve(i: number) {
               required
               v-model="invite"
               type="password"
-              placeholder="服务端 CF_INVITE"
+              placeholder="输入邀请码"
             /></div
         ></label>
         <p class="danger" v-if="error">{{ error }}</p>

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import Modal from "./Modal.vue";
+import MenuButton from "./MenuButton.vue";
 import { ref, onMounted, onUnmounted } from "vue";
 import {
   FileText,
@@ -19,6 +21,7 @@ import {
 } from "./api";
 const props = defineProps<{ project: Project; papers: Paper[] }>();
 const emit = defineEmits<{ refresh: []; ask: [ids: string[]] }>();
+const retract = ref<Paper>();
 const base = "/projects/" + props.project.id;
 const query = ref(""),
   external = ref(false),
@@ -126,7 +129,6 @@ function search() {
 </script>
 <template>
   <section class="page">
-    <p class="eyebrow">PAPER LIBRARY</p>
     <div class="between">
       <h1>论文库</h1>
       <button
@@ -159,12 +161,18 @@ function search() {
             ? '将检索词发送至下方所选外部来源'
             : '检索已发布论文的原文片段'
         "
-      /><select v-if="!external" v-model="strategy">
-        <option value="balanced">融合 + 重排</option>
-        <option value="rrf">RRF</option>
-        <option value="dense">向量</option>
-        <option value="bm25">BM25</option></select
-      ><button class="primary" :disabled="!!busy"><Search />搜索</button>
+      /><MenuButton
+        v-if="!external"
+        v-model="strategy"
+        label="检索策略"
+        :items="[
+          { value: 'balanced', label: '融合 + 重排' },
+          { value: 'rrf', label: 'RRF' },
+          { value: 'dense', label: '向量' },
+          { value: 'bm25', label: 'BM25' },
+        ]"
+      />
+      <button class="primary" :disabled="!!busy"><Search />搜索</button>
     </form>
     <div v-if="external" class="actions">
       <label
@@ -246,6 +254,7 @@ function search() {
           <input
             type="checkbox"
             v-model="selected"
+            :aria-label="b.title"
             :value="b.id"
             :disabled="b.status !== 'published'"
           /><FileText />
@@ -290,7 +299,7 @@ function search() {
           >
             {{ b.status === "staged" ? "确认发布" : "恢复此版" }}
           </button>
-          <button v-else @click="publish(b, 'rollback')">撤回</button>
+          <button v-else class="danger" @click="retract = b">撤回</button>
         </div>
       </div>
       <div class="card" v-if="refs.length">
@@ -298,5 +307,32 @@ function search() {
         <p v-for="b in refs" :key="b.id">p.{{ b.page }} · {{ b.text }}</p>
       </div>
     </template>
+    <Modal v-if="retract" title="撤回论文？" @close="retract = undefined">
+      <p>
+        撤回后，「{{
+          retract.title
+        }}」将不再用于检索。你可以在版本列表中重新发布。
+      </p>
+      <div class="actions">
+        <button
+          class="secondary"
+          type="button"
+          autofocus
+          @click="retract = undefined"
+        >
+          取消
+        </button>
+        <button
+          class="destructive"
+          type="button"
+          @click="
+            publish(retract, 'rollback');
+            retract = undefined;
+          "
+        >
+          撤回
+        </button>
+      </div>
+    </Modal>
   </section>
 </template>

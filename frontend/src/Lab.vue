@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MenuButton from "./MenuButton.vue";
 import { ref, onMounted, onUnmounted } from "vue";
 import { api, upload, root, report, statuses, type Project } from "./api";
 const props = defineProps<{ project: Project }>();
@@ -118,7 +119,6 @@ function results(id: string): any[] {
   <section class="page lab" v-if="lab">
     <div class="between">
       <div>
-        <p class="eyebrow">CPU · VALIDATION</p>
         <h1>时序实验</h1>
       </div>
       <small v-if="account"
@@ -210,23 +210,31 @@ function results(id: string): any[] {
           按时间切分为训练 60%、验证 20%、封存 20%。以验证集 MAE 降幅为主指标。
         </p>
         <div class="actions">
-          <label
-            >实验方法
-            <select v-model="config.method">
-              <option value="forecast">预测对照</option>
-              <option value="hampel">Hampel 清洗</option>
-              <option value="mad">MAD 清洗</option>
-              <option value="iqr">IQR 清洗</option>
-            </select></label
-          >
-          <label v-if="config.method !== 'forecast'"
-            >修复
-            <select v-model="config.repair">
-              <option value="median">局部中位数</option>
-              <option value="linear">线性插值</option>
-              <option value="kalman">卡尔曼估计</option>
-            </select></label
-          >
+          <div class="setting">
+            实验方法
+            <MenuButton
+              label="实验方法"
+              v-model="config.method"
+              :items="[
+                { value: 'forecast', label: '预测对照' },
+                { value: 'hampel', label: 'Hampel 清洗' },
+                { value: 'mad', label: 'MAD 清洗' },
+                { value: 'iqr', label: 'IQR 清洗' },
+              ]"
+            />
+          </div>
+          <div v-if="config.method !== 'forecast'" class="setting">
+            修复
+            <MenuButton
+              label="修复方法"
+              v-model="config.repair"
+              :items="[
+                { value: 'median', label: '局部中位数' },
+                { value: 'linear', label: '线性插值' },
+                { value: 'kalman', label: '卡尔曼估计' },
+              ]"
+            />
+          </div>
         </div>
         <p v-if="config.method !== 'forecast'">
           离线清洗按有效观测注入约 10% 尖峰，评估相对未修复数据的 MAE
@@ -295,6 +303,7 @@ function results(id: string): any[] {
             p.status === 'approved' &&
             (!p.protocol.method || p.protocol.method === 'forecast')
           "
+          class="secondary"
           >导入预测<input
             type="file"
             hidden
@@ -351,10 +360,10 @@ function results(id: string): any[] {
   color: var(--dim);
   line-height: 1.7;
 }
-.lab a,
-.actions label:not(.primary) {
-  color: #126e61;
-  text-decoration: underline;
+.setting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 .params {
   display: grid;
@@ -375,7 +384,7 @@ function results(id: string): any[] {
   padding: 10px 15px;
   border-radius: 10px;
 }
-.lab svg {
+.lab svg[role="img"] {
   width: 100%;
   height: clamp(90px, 12vw, 140px);
   display: block;

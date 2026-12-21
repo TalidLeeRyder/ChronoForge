@@ -1,21 +1,20 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
-  MessageSquare,
-  Library,
-  FlaskConical,
-  NotebookPen,
-  FolderKanban,
-  Plus,
-  LogOut,
-  PanelLeft,
-  ChevronDown,
-  ArrowRight,
+  PanelLeftOpen,
+  PanelRight,
+  SquarePen,
+  Cloud,
+  HardDrive,
+  ChevronRight,
   X,
+  Trash2,
 } from "lucide-vue-next";
 import { api, error, report, type Project, type Paper, type Room } from "./api";
-import Brand from "./Brand.vue";
+import Sidebar from "./Sidebar.vue";
+import RoomMenu from "./RoomMenu.vue";
+import Modal from "./Modal.vue";
 import Login from "./Login.vue";
 import Chat from "./Chat.vue";
 import Lab from "./Lab.vue";
@@ -24,29 +23,52 @@ import Memory from "./Memory.vue";
 const router = useRouter(),
   route = useRoute();
 const user = ref<{ id: string; name: string }>(),
-  loading = ref(true),
-  menu = ref(false),
-  create = ref(false);
+  loading = ref(true);
 const projects = ref<Project[]>([]),
   project = ref(""),
   rooms = ref<Room[]>([]),
   session = ref(""),
   papers = ref<Paper[]>([]),
   selected = ref<string[]>([]);
-const title = ref(""),
-  cloud = ref(false);
 const current = computed(() =>
   projects.value.find((x) => x.id === project.value),
 );
-const nav = [
-  { id: "chat", label: "科研对话", icon: MessageSquare },
-  { id: "lab", label: "时序实验", icon: FlaskConical },
-  { id: "papers", label: "论文库", icon: Library },
-  { id: "memory", label: "研究记忆", icon: NotebookPen },
-  { id: "project", label: "项目空间", icon: FolderKanban },
-];
-const here = computed(() => nav.find((x) => x.id === route.name)?.label);
+const activeRoom = computed(() =>
+  rooms.value.find((r) => r.id === session.value),
+);
+const draft = ref(0);
+const pageNames: Record<string, string> = {
+  lab: "时序实验",
+  papers: "论文库",
+  memory: "研究记忆",
+  project: "项目空间",
+};
+const inspector = ref(false);
+const breakpoint = window.matchMedia("(max-width:820px)");
+const mobile = ref(breakpoint.matches);
+const collapsed = ref(false),
+  drawer = ref(false);
+const expandButton = ref<HTMLButtonElement>();
+const visible = computed({
+  get: () => (mobile.value ? drawer.value : !collapsed.value),
+  set(value: boolean) {
+    if (mobile.value) drawer.value = value;
+    else {
+      collapsed.value = !value;
+      localStorage.setItem(
+        "cf:sidebar-closed:" + user.value!.id,
+        String(!value),
+      );
+    }
+    if (!value) nextTick(() => expandButton.value?.focus());
+  },
+});
+function resize() {
+  mobile.value = breakpoint.matches;
+  drawer.value = false;
+}
 onMounted(async () => {
+  breakpoint.addEventListener("change", resize);
   try {
     await ready(await api("/auth/me"));
   } catch (e) {
@@ -55,115 +77,178 @@ onMounted(async () => {
     loading.value = false;
   }
 });
+onUnmounted(() => breakpoint.removeEventListener("change", resize));
 async function ready(u: { id: string; name: string }) {
   user.value = u;
+  collapsed.value =
+    localStorage.getItem("cf:sidebar-closed:" + u.id) === "true";
   projects.value = await api("/projects");
   project.value =
     projects.value.find((p) => p.id === localStorage.getItem("project" + u.id))
       ?.id ??
     projects.value[0]?.id ??
     "";
-  create.value = !project.value;
+  if (!project.value) createProject();
 }
+let revision = 0;
 async function refresh() {
   if (!project.value) return;
-  const p = project.value;
-  const [r, f] = await Promise.all([
-    api<Room[]>("/projects/" + p + "/sessions"),
-    api<Paper[]>("/projects/" + p + "/papers"),
-  ]);
-  if (project.value !== p) return;
-  rooms.value = r;
-  papers.value = f;
-  selected.value = selected.value.filter((id) =>
-    f.some((b) => b.id === id && b.status === "published"),
-  );
+  const p = project.value,
+    request = ++revision;
+  try {
+    const [r, f] = await Promise.all([
+      api<Room[]>("/projects/" + p + "/sessions"),
+      api<Paper[]>("/projects/" + p + "/papers"),
+    ]);
+    if (project.value !== p || request !== revision) return;
+    rooms.value = r;
+    papers.value = f;
+    selected.value = selected.value.filter((id) =>
+      f.some((b) => b.id === id && b.status === "published"),
+    );
+  } catch (e) {
+    if (p === project.value) report(e);
+  }
 }
+const restoring = ref(false);
 watch(project, async (p) => {
   if (!p) return;
-  menu.value = false;
+  drawer.value = false;
   selected.value = [];
   session.value = "";
   rooms.value = [];
   papers.value = [];
   localStorage.setItem("project" + user.value!.id, p);
-  try {
-    await refresh();
-    if (p === project.value)
-      session.value =
-        rooms.value.find((x) => x.id === localStorage.getItem("session" + p))
-          ?.id ??
-        rooms.value.find((x) => !x.archived)?.id ??
-        "";
-  } catch (e) {
-    report(e);
+  const previous = localStorage.getItem("session" + p);
+  restoring.value = true;
+  await refresh();
+  if (p === project.value) {
+    session.value =
+      previous === ""
+        ? ""
+        : (rooms.value.find((x) => x.id === previous && !x.archived)?.id ??
+          rooms.value.find((x) => !x.archived)?.id ??
+          "");
+    restoring.value = false;
   }
+});
+watch([project, session, () => route.name], () => {
+  inspector.value = false;
+  drawer.value = false;
 });
 watch(session, (s) => {
-  if (s) localStorage.setItem("session" + project.value, s);
+  if (!restoring.value && project.value)
+    localStorage.setItem("session" + project.value, s);
 });
-async function addProject() {
-  try {
-    const item = await api<Project>("/projects", {
-      title: title.value,
-      cloud: cloud.value,
-    });
-    projects.value.push(item);
-    project.value = item.id;
-    create.value = false;
-    title.value = "";
-    cloud.value = false;
-    router.push("/chat");
-  } catch (e) {
-    report(e);
-  }
-}
 function choose(id: string) {
   session.value = id;
+  if (!id) localStorage.setItem("session" + project.value, "");
   router.push("/chat");
-  menu.value = false;
 }
-async function newChat() {
+function newChat() {
+  draft.value++;
+  selected.value = [];
+  inspector.value = false;
+  choose("");
+}
+async function logout() {
   try {
-    const item = await api<Room>("/projects/" + project.value + "/sessions", {
-      title: "新会话",
-    });
-    await refresh();
-    choose(item.id);
+    await api("/auth/logout", {});
+    location.reload();
   } catch (e) {
     report(e);
   }
 }
-async function logout() {
-  await api("/auth/logout", {});
-  location.reload();
+
+const modal = ref<"create" | "delete" | "rename">();
+const subject = ref<Room>();
+const title = ref(""),
+  cloud = ref(false),
+  saving = ref(false),
+  modalError = ref("");
+const dialogTitle = computed(() =>
+  modal.value === "create"
+    ? "创建研究项目"
+    : modal.value === "delete"
+      ? "删除会话？"
+      : "重命名会话",
+);
+function createProject() {
+  title.value = "";
+  cloud.value = false;
+  modalError.value = "";
+  modal.value = "create";
+}
+async function confirmModal() {
+  if (saving.value) return;
+  saving.value = true;
+  modalError.value = "";
+  try {
+    if (modal.value === "create") {
+      if (!title.value.trim()) return;
+      const item = await api<Project>("/projects", {
+        title: title.value.trim(),
+        cloud: cloud.value,
+      });
+      projects.value.push(item);
+      project.value = item.id;
+      router.push("/chat");
+    } else if (subject.value) {
+      const s = subject.value,
+        path = "/sessions/" + s.id;
+      if (modal.value === "delete") {
+        const token = await api(path + "/prepare-delete", {});
+        await api(path, token, "DELETE");
+        sessionStorage.removeItem("cf_chat:" + project.value + ":" + s.id);
+        if (session.value === s.id) selectNextRoom(s);
+        rooms.value = rooms.value.filter((r) => r.id !== s.id);
+      } else {
+        if (!title.value.trim()) return;
+        await api(path, { title: title.value.trim() }, "PATCH");
+        s.title = title.value.trim();
+      }
+      await refresh();
+    }
+    modal.value = undefined;
+  } catch (e) {
+    modalError.value = e instanceof Error ? e.message : String(e);
+    if (modalError.value === "请先结束运行") {
+      modalError.value =
+        "这个会话还有未结束的任务。请先停止生成或处理待确认的请求，再删除会话。";
+    }
+  } finally {
+    saving.value = false;
+  }
+}
+function selectNextRoom(s: Room) {
+  const others = rooms.value.filter((r) => !r.archived);
+  const idx = others.findIndex((r) => r.id === s.id);
+  session.value = others[idx + 1]?.id ?? others[idx - 1]?.id ?? "";
+  selected.value = [];
 }
 async function modify(s: Room, action: string) {
+  if (action === "rename" || action === "delete") {
+    subject.value = s;
+    title.value = s.title;
+    modalError.value = "";
+    modal.value = action;
+    return;
+  }
+  const p = project.value;
   try {
     const path = "/sessions/" + s.id;
     if (action === "branch") {
-      const r = await api(path + "/branch", {});
-      await refresh();
-      choose(r.id);
-      return;
-    }
-    if (action === "delete") {
-      const token = await api(path + "/prepare-delete", {});
-      if (
-        !confirm(
-          "确定删除会话「" + s.title + "」？已入库论文与独立记忆会保留。",
-        )
-      )
-        return;
-      await api(path, token, "DELETE");
-      if (session.value === s.id) session.value = "";
+      const item = await api<Room>(path + "/branch", {});
+      if (p === project.value) choose(item.id);
     } else if (action === "title") {
-      await api(path + "/suggest-title", {});
-    } else if (action === "rename") {
-      const t = prompt("修改会话名", s.title);
-      if (t?.trim()) await api(path, { title: t }, "PATCH");
-    } else await api(path, { archived: !s.archived }, "PATCH");
-    await refresh();
+      const res = await api(path + "/suggest-title", {});
+      if (res.title === s.title && p === project.value)
+        report("标题未变，可以选择「重命名」手动修改。");
+    } else if (action === "archive") {
+      await api(path, { archived: !s.archived }, "PATCH");
+      if (!s.archived && session.value === s.id) selectNextRoom(s);
+    }
+    if (p === project.value) await refresh();
   } catch (e) {
     report(e);
   }
@@ -173,60 +258,90 @@ async function modify(s: Room, action: string) {
   <div v-if="loading" class="center">正在载入工作台…</div>
   <Login v-else-if="!user" @ready="ready" />
   <div v-else class="shell">
-    <div class="veil" v-if="menu" @click="menu = false" />
-    <aside :class="{ open: menu }">
-      <Brand />
-      <div class="project-select">
-        <select v-model="project" aria-label="选择项目">
-          <option v-for="p in projects" :key="p.id" :value="p.id">
-            {{ p.title }}
-          </option></select
-        ><ChevronDown /><button title="创建项目" @click="create = true">
-          <Plus />
-        </button>
-      </div>
-      <nav>
-        <RouterLink
-          v-for="it in nav"
-          :key="it.id"
-          :to="'/' + it.id"
-          @click="menu = false"
-          ><component :is="it.icon" />{{ it.label }}</RouterLink
-        >
-      </nav>
-      <button class="new" @click="newChat"><Plus />新建会话</button>
-      <small>近期会话</small>
-      <div class="recents">
-        <button
-          v-for="r in rooms.filter((x) => !x.archived)"
-          :key="r.id"
-          :class="{ selected: session === r.id && route.name === 'chat' }"
-          @click="choose(r.id)"
-        >
-          {{ r.title }}
-        </button>
-      </div>
-      <footer>
-        <b>{{ user.name.slice(0, 1).toUpperCase() }}</b><span>{{
-          user.name
-        }}</span
-        ><button title="退出登录" @click="logout"><LogOut /></button>
-      </footer>
-    </aside>
-    <main class="work">
+    <Sidebar
+      v-model:visible="visible"
+      :mobile="mobile"
+      :user="user"
+      :projects="projects"
+      v-model:project="project"
+      :rooms="rooms"
+      :session="session"
+      @choose="choose"
+      @create="createProject"
+      @action="modify"
+      @new-chat="newChat"
+      @logout="logout"
+    />
+    <main class="work" :inert="mobile && drawer">
       <header>
-        <button class="mobile" @click="menu = true"><PanelLeft /></button
-        >{{ here }}<span>/</span><span>{{ current?.title }}</span
-        ><small class="badge">{{
-          current?.cloud ? "已授权云端" : "本地模式"
-        }}</small>
+        <template v-if="!visible">
+          <button
+            ref="expandButton"
+            class="icon-button"
+            title="展开侧栏"
+            aria-label="展开侧栏"
+            aria-controls="sidebar"
+            @click="visible = true"
+          >
+            <PanelLeftOpen />
+          </button>
+          <button
+            class="icon-button"
+            title="新建会话"
+            aria-label="新建会话"
+            @click="newChat"
+          >
+            <SquarePen />
+          </button>
+        </template>
+        <div class="breadcrumbs">
+          <RouterLink
+            :to="'/project'"
+            class="project-link"
+            :title="current?.title"
+            ><span class="truncate">{{ current?.title }}</span></RouterLink
+          >
+          <ChevronRight />
+          <RoomMenu
+            v-if="route.name === 'chat' && activeRoom"
+            heading
+            :room="activeRoom"
+            @action="modify"
+          />
+          <span v-else class="truncate">{{
+            pageNames[String(route.name)] || "新会话"
+          }}</span>
+        </div>
+        <span
+          class="cloud-state"
+          :title="
+            current?.cloud
+              ? '项目已允许使用云端服务，发送方式可在输入框切换'
+              : '仅使用本地检索'
+          "
+        >
+          <Cloud v-if="current?.cloud" /><HardDrive v-else />
+          {{ current?.cloud ? "已授权云端" : "本地模式" }}
+        </span>
+        <button
+          v-if="route.name === 'chat' && session"
+          class="record-toggle"
+          aria-label="研究记录"
+          title="研究记录"
+          :aria-expanded="inspector"
+          @click="inspector = !inspector"
+        >
+          <PanelRight /><span>研究记录</span>
+        </button>
       </header>
       <template v-if="current">
         <Chat
-          v-if="route.name === 'chat'"
-          :key="project + session"
+          v-if="route.name === 'chat' && !restoring"
+          :key="project + ':' + (session || 'draft-' + draft)"
           :project="current"
           :session="session"
+          :archived="!!activeRoom?.archived"
+          v-model:show="inspector"
           :papers="papers.filter((x) => x.status === 'published')"
           v-model:selected="selected"
           @opened="
@@ -236,6 +351,7 @@ async function modify(s: Room, action: string) {
             }
           "
           @refresh="refresh"
+          @restore="activeRoom && modify(activeRoom, 'archive')"
         />
         <Papers
           v-else-if="route.name === 'papers'"
@@ -260,59 +376,99 @@ async function modify(s: Room, action: string) {
           :key="project"
           :project="current"
         />
-        <section v-else class="page">
-          <p class="eyebrow">PROJECT</p>
+        <section v-else-if="route.name === 'project'" class="page">
           <h1>{{ current.title }}</h1>
           <p class="muted">
             {{ papers.length }} 篇论文版本 · {{ rooms.length }} 个会话
           </p>
-          <h3>会话管理</h3>
+          <div class="between">
+            <h3>会话管理</h3>
+            <button class="primary" @click="newChat">
+              <SquarePen />新建会话
+            </button>
+          </div>
           <section class="list">
             <div v-for="s in rooms" :key="s.id" class="row">
-              <button class="grow" @click="choose(s.id)">
-                {{ s.title }} {{ s.archived ? " · 已归档" : "" }}
-              </button>
-              <button @click="modify(s, 'branch')">分支</button
-              ><button @click="modify(s, 'rename')">改名</button
-              ><button @click="modify(s, 'title')">建议标题</button
-              ><button @click="modify(s, 'archive')">
-                {{ s.archived ? "恢复" : "归档" }}</button
-              ><button class="danger" @click="modify(s, 'delete')">删除</button>
+              <button class="grow" @click="choose(s.id)">{{ s.title }}</button>
+              <span v-if="s.archived" class="badge">已归档</span>
+              <RoomMenu :room="s" @action="modify" />
             </div>
+            <p class="no-rooms" v-if="!rooms.length">暂无会话</p>
           </section>
-          <button class="primary" @click="newChat"><Plus />新建会话</button>
         </section>
       </template>
     </main>
-    <div v-if="create" class="overlay">
-      <form class="dialog" @submit.prevent="addProject">
-        <p class="eyebrow">RESEARCH PROJECT</p>
-        <h2>创建研究项目</h2>
-        <label
-          >项目名称<input
-            required
-            maxlength="100"
-            v-model="title"
-            placeholder="例如：时序预测与数据清洗"
-        /></label>
-        <label class="check"
-          ><input
-            type="checkbox"
-            v-model="cloud"
-          />允许云端模型与向量服务</label
-        >
-        <p class="muted">
-          默认本地检索。勾选后，发布的论文片段可发送至配置的向量服务，在线提问和引用片段可发送至模型。私有背景仅在本机读取。
-        </p>
+    <Modal
+      v-if="modal"
+      :title="dialogTitle"
+      :busy="saving"
+      :closable="!!project"
+      @close="modal = undefined"
+    >
+      <form @submit.prevent="confirmModal">
+        <template v-if="modal === 'delete'">
+          <p>
+            将删除「<strong>{{ subject?.title }}</strong
+            >」及其中的消息。此操作无法撤销。
+          </p>
+          <p class="muted">已入库的论文和独立保存的研究记忆会保留。</p>
+        </template>
+        <template v-else>
+          <label
+            >{{ modal === "create" ? "项目名称" : "会话名称"
+            }}<input
+              required
+              maxlength="120"
+              v-model="title"
+              autofocus
+              @focus="($event.target as HTMLInputElement).select()"
+              :placeholder="
+                modal === 'create' ? '例如：时序预测与数据清洗' : '输入会话名称'
+              "
+          /></label>
+          <template v-if="modal === 'create'">
+            <label class="check"
+              ><input
+                type="checkbox"
+                v-model="cloud"
+              />允许云端模型与向量服务</label
+            >
+            <p class="muted">
+              默认本地检索。勾选后，论文片段可发送至向量服务，在线问题和引用片段可发送至模型。私有背景仅在本机读取。
+            </p>
+          </template>
+        </template>
+        <p role="alert" class="danger" v-if="modalError">{{ modalError }}</p>
         <div class="actions">
-          <button v-if="project" type="button" @click="create = false">
-            取消</button
-          ><button class="primary">创建项目 <ArrowRight /></button>
+          <button
+            v-if="project"
+            class="secondary"
+            type="button"
+            :autofocus="modal === 'delete'"
+            :disabled="saving"
+            @click="modal = undefined"
+          >
+            取消
+          </button>
+          <button v-else class="secondary" type="button" @click="logout">
+            退出登录
+          </button>
+          <button
+            v-if="modal === 'delete'"
+            class="destructive"
+            :disabled="saving"
+          >
+            <Trash2 />{{ saving ? "删除中…" : "删除会话" }}
+          </button>
+          <button v-else class="primary" :disabled="saving || !title.trim()">
+            {{ saving ? "保存中…" : modal === "create" ? "创建项目" : "保存" }}
+          </button>
         </div>
       </form>
-    </div>
-    <div v-if="error" class="toast">
-      {{ error }}<button @click="error = ''"><X /></button>
+    </Modal>
+    <div v-if="error" class="toast" role="alert">
+      {{ error
+      }}<button aria-label="关闭提示" @click="error = ''"><X /></button>
     </div>
   </div>
 </template>

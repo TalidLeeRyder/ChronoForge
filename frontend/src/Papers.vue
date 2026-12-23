@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { paperStart, reference, type Reading } from "./reader";
 import Modal from "./Modal.vue";
 import MenuButton from "./MenuButton.vue";
 import { ref, onMounted, onUnmounted } from "vue";
@@ -20,7 +21,10 @@ import {
   type Chunk,
 } from "./api";
 const props = defineProps<{ project: Project; papers: Paper[] }>();
-const emit = defineEmits<{ refresh: []; ask: [ids: string[]] }>();
+const emit = defineEmits<{
+  refresh: [];
+  ask: [ids: string[], target?: Reading];
+}>();
 const retract = ref<Paper>();
 const base = "/projects/" + props.project.id;
 const query = ref(""),
@@ -229,9 +233,9 @@ function search() {
     ><template v-else>
       <a
         class="evidence"
-        v-for="b in hits"
+        v-for="(b, index) in hits"
         :key="b.id"
-        target="_blank"
+        @click.exact.prevent="emit('ask', [b.paper], reference(hits, index))"
         :href="root + '/papers/' + b.paper + '/file#page=' + b.page"
         >第 {{ b.page }} 页 · {{ b.text.slice(0, 300) }}</a
       >
@@ -259,9 +263,11 @@ function search() {
             :disabled="b.status !== 'published'"
           /><FileText />
           <div class="grow">
-            <a :href="root + '/papers/' + b.id + '/file'" target="_blank"
-              >{{ b.title }} ↗</a
-            ><small
+            <a
+              :href="root + '/papers/' + b.id + '/file'"
+              title="在对话旁阅读论文"
+              @click.exact.prevent="emit('ask', [b.id], paperStart(b))"
+              >{{ b.title }}</a><small
               >{{ statuses[b.status] }} · {{ b.pages || "—" }} 页 ·
               {{
                 b.index_key

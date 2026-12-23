@@ -34,8 +34,9 @@ import {
   type Room,
   type Run,
   type EventRow,
-  type Chunk,
 } from "./api";
+import Answer from "./Answer.vue";
+import { reference, paperStart, type Reading } from "./reader";
 import MenuButton from "./MenuButton.vue";
 import Landscape from "./Landscape.vue";
 const show = defineModel<boolean>("show", { required: true });
@@ -52,9 +53,23 @@ const props = defineProps<{
   session: string;
   archived: boolean;
   papers: Paper[];
+  attachments: Paper[];
+  reading?: Reading;
 }>();
 const selected = defineModel<string[]>("selected", { required: true });
-const emit = defineEmits<{ opened: [id: string]; refresh: []; restore: [] }>();
+const published = computed(() =>
+  props.papers.filter((p) => p.status === "published"),
+);
+const byId = computed(() => new Map(props.papers.map((p) => [p.id, p])));
+function attachedPapers(ids: string[]) {
+  return ids.map((id) => byId.value.get(id)).filter((p): p is Paper => !!p);
+}
+const emit = defineEmits<{
+  read: [target: Reading];
+  opened: [id: string];
+  refresh: [];
+  restore: [];
+}>();
 const prefKey = (id: string) => "cf_chat:" + props.project.id + ":" + id;
 const stored =
   props.session && props.project.cloud
@@ -152,11 +167,7 @@ watch(live, () => {
 });
 const room = ref<Room>(),
   run = ref<Run>(),
-  feed = ref<HTMLElement>(),
-  focus = ref<Chunk>();
-watch(show, (visible) => {
-  if (!visible) focus.value = undefined;
-});
+  feed = ref<HTMLElement>();
 let source: EventSource | undefined,
   disposed = false,
   retries = 0,
@@ -441,10 +452,45 @@ async function action(decision: string) {
     report(e);
   }
 }
-function view(b: Chunk) {
-  focus.value = b;
-  show.value = true;
+let lastAnchor: HTMLElement | undefined;
+function read(target: Reading, anchor?: HTMLElement) {
+  lastAnchor = anchor;
+  const top = anchor?.getBoundingClientRect().top;
+  show.value = false;
+  panel.value = null;
+  emit("read", target);
+  // Keep the clicked citation in view when the answer reflows into a column.
+  nextTick(() => {
+    if (feed.value && anchor && top !== undefined)
+      feed.value.scrollTop += anchor.getBoundingClientRect().top - top;
+    else if (atBottom.value) last();
+    resize();
+  });
 }
+watch(
+  () => props.reading,
+  (value) => {
+    if (value) return;
+    const anchor = lastAnchor;
+    const bounds = feed.value?.getBoundingClientRect();
+    const top = anchor?.getBoundingClientRect().top;
+    if (atBottom.value) last();
+    else if (
+      bounds &&
+      anchor?.isConnected &&
+      top !== undefined &&
+      top >= bounds.top &&
+      top <= bounds.bottom
+    ) {
+      nextTick(() => {
+        if (feed.value)
+          feed.value.scrollTop += anchor.getBoundingClientRect().top - top;
+      });
+    }
+    lastAnchor = undefined;
+    nextTick(resize);
+  },
+);
 function suggest(i: number) {
   if (i === 0) selected.value = [];
   if (i === 1 && selected.value.length < 2) {
@@ -490,20 +536,27 @@ const selectedContext = computed(() =>
               ><img src="./mark.svg" alt="" width="19" height="19" />
               ChronoForge</small
             >
-            <div
+            <Answer
               v-if="m.role === 'assistant'"
-              class="prose"
-              v-html="markdown(m.content)"
-            ></div>
-            <div v-else>{{ m.content }}</div>
-            <button
-              v-for="(b, i) in m.sources"
-              :key="b.id"
-              class="citation"
-              @click="view(b)"
-            >
-              [{{ i + 1 }}] {{ b.title }} · 第 {{ b.page }} 页
-            </button>
+              :message="m"
+              :reading="reading"
+              @read="read"
+            />
+            <div v-else>
+              <div class="sent-papers" v-if="m.paper_ids?.length">
+                <button
+                  v-for="file in attachedPapers(m.paper_ids)"
+                  :key="file.id"
+                  :title="'阅读 ' + file.title"
+                  @click="
+                    read(paperStart(file), $event.currentTarget as HTMLElement)
+                  "
+                >
+                  <FileText /><span class="truncate">{{ file.title }}</span>
+                </button>
+              </div>
+              {{ m.content }}
+            </div>
           </article>
           <article v-if="run && active" class="prose">
             <small
@@ -646,18 +699,36 @@ const selectedContext = computed(() =>
             </template>
             <template v-else-if="panel === 'papers'">
               <strong>本轮可用的论文 · 最多 8 篇</strong>
-              <p v-if="!papers.length">请先在论文库上传并发布 PDF。</p>
-              <label v-for="b in papers" :key="b.id" class="check"
-                ><input
-                  type="checkbox"
-                  v-model="selected"
-                  :value="b.id"
-                  :disabled="selected.length >= 8 && !selected.includes(b.id)"
-                />{{ b.title }}</label
-              >
+              <p v-if="!published.length">请先在论文库上传并发布 PDF。</p>
+              <div class="paper-option" v-for="b in published" :key="b.id">
+                <label class="check">
+                  <input
+                    type="checkbox"
+                    v-model="selected"
+                    :value="b.id"
+                    :disabled="selected.length >= 8 && !selected.includes(b.id)"
+                  />
+                  {{ b.title }}
+                </label>
+                <button
+                  type="button"
+                  :aria-label="'阅读 ' + b.title"
+                  title="打开原文"
+                  @click="read(paperStart(b))"
+                >
+                  <BookOpen />
+                </button>
+              </div>
               <div class="between">
-                <RouterLink to="/papers"><Library />论文库</RouterLink
-                ><button type="button" @click="closePanel">完成</button>
+                <RouterLink to="/papers"><Library />论文库</RouterLink>
+                <button
+                  v-if="selected.length > 1"
+                  type="button"
+                  @click="selected = []"
+                >
+                  清空选择
+                </button>
+                <button type="button" @click="closePanel">完成</button>
               </div>
             </template>
             <template v-else>
@@ -707,21 +778,22 @@ const selectedContext = computed(() =>
             >
               <span class="truncate">{{ selectedContext }}</span>
             </button>
-            <button
-              v-if="selected.length"
-              type="button"
-              @click="panel = 'papers'"
-            >
-              <FileText />{{ selected.length }} 篇论文
-            </button>
-            <button
-              v-if="selected.length"
-              type="button"
-              aria-label="清空论文"
-              @click="selected = []"
-            >
-              <X />
-            </button>
+            <span v-for="p in attachments" :key="p.id" class="paper-chip">
+              <button
+                type="button"
+                :title="'阅读 ' + p.title"
+                @click="read(paperStart(p))"
+              >
+                <FileText /><span class="truncate">{{ p.title }}</span>
+              </button>
+              <button
+                type="button"
+                :aria-label="'移除 ' + p.title"
+                @click="selected = selected.filter((id) => id !== p.id)"
+              >
+                <X />
+              </button>
+            </span>
             <button
               v-if="open"
               type="button"
@@ -827,28 +899,7 @@ const selectedContext = computed(() =>
         </button>
       </div>
       <div class="inspect-content">
-        <template v-if="focus"
-          ><h3>{{ focus.title }}</h3>
-          <p class="excerpt">{{ focus.text }}</p>
-          <a
-            class="citation"
-            target="_blank"
-            rel="noopener"
-            :href="root + '/papers/' + focus.paper + '/file#page=' + focus.page"
-            >查看第 {{ focus.page }} 页 ↗</a
-          >
-          <a
-            v-if="focus.bbox"
-            target="_blank"
-            rel="noopener"
-            :href="root + '/chunks/' + focus.id + '/preview'"
-            ><img
-              class="preview"
-              :src="root + '/chunks/' + focus.id + '/preview'"
-              alt="放大原页证据定位" /></a
-          ><button @click="focus = undefined">返回运行详情</button></template
-        >
-        <template v-else-if="run"
+        <template v-if="run"
           ><p class="badge">
             {{ statuses[run.status] }} · {{ modes[run.details.mode ?? "auto"] }}
           </p>
@@ -861,9 +912,9 @@ const selectedContext = computed(() =>
           <h3>证据 · {{ run.sources.length }}</h3>
           <button
             class="evidence"
-            v-for="b in run.sources"
+            v-for="(b, i) in run.sources"
             :key="b.id"
-            @click="view(b)"
+            @click="read(reference(run.sources, i))"
           >
             <strong>{{ b.title }} · p.{{ b.page }}</strong
             ><span>{{ b.text.slice(0, 140) }}</span>

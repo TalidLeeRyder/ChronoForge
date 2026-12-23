@@ -184,6 +184,22 @@ def test_papers_and_context(db):
         assert {b["paper"] for b in r["sources"]} == set(ids)
         assert all("private" not in b["text"] for b in r["sources"])
         assert "private" in r["answer"]
+        wait(
+            c,
+            ask(
+                c,
+                s,
+                "forecasting",
+                key="limited",
+                paper_ids=ids,
+                allowed_papers=ids[:1],
+            ).json()["run_id"],
+        )
+        fork = c.post(f"sessions/{s}/branch").json()["id"]
+        for sid in (s, fork):
+            turns = c.get(f"sessions/{sid}").json()["messages"]
+            assert [m["paper_ids"] for m in turns] == [ids, None, ids[:1], None]
+            assert all("input" not in m for m in turns)
         token = c.post(f"sessions/{s}/prepare-delete").json()
         assert c.request("DELETE", f"sessions/{s}", json=token).status_code == 200
         assert c.get("sessions/" + s).status_code == 404

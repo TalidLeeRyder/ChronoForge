@@ -5,7 +5,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from pydantic import Field
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
 from ..literature.ingest import MAX_BYTES, context_text
 from ..literature.retrieve import bm25
@@ -92,9 +92,25 @@ def session(s: str, request: Request, user=User):
             .mappings()
             .first()
         )
+        # Branch messages retain their original run. Return just the permitted
+        # paper IDs for each question, never the rest of the run input.
+        turns = c.execute(
+            select(messages, runs.c.input["scope"].label("paper_ids"))
+            .outerjoin(
+                runs,
+                and_(
+                    messages.c.run == runs.c.id,
+                    messages.c.role == "user",
+                    runs.c.owner == user,
+                    runs.c.project == info["project"],
+                ),
+            )
+            .where(messages.c.session == s)
+            .order_by(messages.c.created)
+        ).mappings()
         return {
             **info,
-            "messages": rows(c, messages, session=s),
+            "messages": [dict(m) for m in turns],
             "last_run": dict(last) if last else None,
         }
 

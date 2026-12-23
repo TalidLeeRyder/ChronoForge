@@ -137,25 +137,16 @@ small {
   color: white;
 }
 .chosen,
-.badge,
-.citation {
+.badge {
   background: var(--mint);
   color: var(--pine);
 }
-.badge,
-.citation {
+.badge {
   font-size: 12px;
   padding: 4px 10px;
   border-radius: 6px;
   width: fit-content;
   max-width: 100%;
-}
-.citation {
-  display: inline-block;
-  margin: 6px 6px 0 0;
-  white-space: normal;
-  text-align: left;
-  overflow-wrap: anywhere;
 }
 input:not([type="checkbox"]),
 textarea,
@@ -703,6 +694,7 @@ header {
   justify-content: space-between;
 }
 .chat {
+  min-width: 0;
   display: flex;
   position: relative;
   flex: 1;
@@ -886,7 +878,27 @@ header {
 .compose .toolbar .online {
   color: var(--pine);
 }
+.paper-option {
+  display: flex;
+  align-items: center;
+}
+.paper-chip {
+  display: flex;
+  background: var(--mint);
+  max-width: min(250px, 100%);
+  border-radius: 16px;
+}
+.paper-chip button:first-child {
+  min-width: 0;
+  padding-right: 3px;
+  gap: 5px;
+}
+.paper-chip button:hover {
+  background: #d8e8de;
+}
 .context-chips {
+  max-height: 108px;
+  overflow-y: auto;
   display: flex;
   gap: 4px;
   flex-wrap: wrap;
@@ -924,6 +936,25 @@ header {
   align-items: center;
   color: var(--pine);
   font-weight: 600;
+}
+.sent-papers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+.sent-papers button {
+  max-width: 100%;
+  border: 1px solid #c9e1d6;
+  background: #ffffffb8;
+  font-size: 12px;
+  padding: 5px 8px;
+  gap: 5px;
+  color: var(--pine);
+}
+.sent-papers button:hover {
+  background: white;
+  border-color: #98c6b4;
 }
 .prose {
   font-size: 15px;
@@ -992,15 +1023,7 @@ header {
   display: block;
   color: var(--dim);
 }
-.preview {
-  width: 100%;
-  margin: 15px 0;
-}
-.excerpt {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.page {
+.work > .page {
   overflow: auto;
   padding: 34px max(5%, calc((100% - 960px) / 2)) 70px;
   flex: 1;
@@ -1450,7 +1473,7 @@ textarea::placeholder {
     transform: rotate(1turn);
   }
 }
-.page {
+.work > .page {
   overflow-wrap: anywhere;
 }
 .page h1 {
@@ -1506,18 +1529,17 @@ input[type="checkbox"] {
 input[type="checkbox"]:disabled {
   cursor: not-allowed;
 }
-@media (max-width: 1150px) {
-  .inspector {
-    position: fixed;
-    inset: 0 0 0 auto;
-    width: min(92%, 370px);
-    z-index: 8;
-    box-shadow: -3px 0 25px #2a464218;
-  }
-  .inspector-veil {
-    display: block;
-    z-index: 7;
-  }
+
+.compact .inspector {
+  position: fixed;
+  inset: 0 0 0 auto;
+  width: min(92%, 370px);
+  z-index: 8;
+  box-shadow: -3px 0 25px #2a464218;
+}
+.compact .inspector-veil {
+  display: block;
+  z-index: 7;
 }
 @media (max-width: 820px) {
   aside {
@@ -1555,7 +1577,7 @@ input[type="checkbox"]:disabled {
   .breadcrumbs {
     margin-left: 4px;
   }
-  .page {
+  .work > .page {
     padding: 22px 5%;
   }
   .login {
@@ -1690,10 +1712,7 @@ input[type="checkbox"]:disabled {
   .compose .toolbar .channel {
     padding: 0 5px;
   }
-  .compose .context-chips {
-    max-height: 108px;
-    overflow-y: auto;
-  }
+
   .card {
     padding: 15px;
   }

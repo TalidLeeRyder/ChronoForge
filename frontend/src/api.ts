@@ -28,6 +28,7 @@ export type Msg = {
   role: string;
   content: string;
   sources: Chunk[] | null;
+  paper_ids?: string[] | null;
   run?: string;
 };
 export type Room = {

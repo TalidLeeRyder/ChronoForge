@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
+import {
+  ref,
+  shallowRef,
+  computed,
+  onMounted,
+  onUnmounted,
+  watch,
+  nextTick,
+} from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   PanelLeftOpen,
@@ -17,6 +25,8 @@ import RoomMenu from "./RoomMenu.vue";
 import Modal from "./Modal.vue";
 import Login from "./Login.vue";
 import Chat from "./Chat.vue";
+import ReadingDesk from "./ReadingDesk.vue";
+import { paperStart, type Reading } from "./reader";
 import Lab from "./Lab.vue";
 import Papers from "./Papers.vue";
 import Memory from "./Memory.vue";
@@ -44,6 +54,23 @@ const pageNames: Record<string, string> = {
   project: "项目空间",
 };
 const inspector = ref(false);
+const reading = shallowRef<Reading>();
+const published = computed(() =>
+  papers.value.filter((p) => p.status === "published"),
+);
+const attachments = computed(() =>
+  published.value.filter((p) => selected.value.includes(p.id)),
+);
+function ask(ids: string[], target?: Reading) {
+  if (activeRoom.value?.archived) newChat();
+  selected.value = ids.filter((id) => published.value.some((p) => p.id === id));
+  const first = attachments.value[0];
+  reading.value = target ?? (first && paperStart(first));
+  router.push("/chat");
+}
+watch([project, () => route.name], ([p, name], [last]) => {
+  if (p !== last || name !== "chat") reading.value = undefined;
+});
 const breakpoint = window.matchMedia("(max-width:820px)");
 const mobile = ref(breakpoint.matches);
 const collapsed = ref(false),
@@ -141,13 +168,16 @@ watch(session, (s) => {
     localStorage.setItem("session" + project.value, s);
 });
 function choose(id: string) {
+  if (!id || id !== session.value) {
+    reading.value = undefined;
+    selected.value = [];
+  }
   session.value = id;
   if (!id) localStorage.setItem("session" + project.value, "");
   router.push("/chat");
 }
 function newChat() {
   draft.value++;
-  selected.value = [];
   inspector.value = false;
   choose("");
 }
@@ -221,6 +251,7 @@ async function confirmModal() {
   }
 }
 function selectNextRoom(s: Room) {
+  reading.value = undefined;
   const others = rooms.value.filter((r) => !r.archived);
   const idx = others.findIndex((r) => r.id === s.id);
   session.value = others[idx + 1]?.id ?? others[idx - 1]?.id ?? "";
@@ -335,36 +366,50 @@ async function modify(s: Room, action: string) {
         </button>
       </header>
       <template v-if="current">
-        <Chat
+        <ReadingDesk
           v-if="route.name === 'chat' && !restoring"
-          :key="project + ':' + (session || 'draft-' + draft)"
-          :project="current"
-          :session="session"
-          :archived="!!activeRoom?.archived"
-          v-model:show="inspector"
-          :papers="papers.filter((x) => x.status === 'published')"
-          v-model:selected="selected"
-          @opened="
-            (id) => {
-              session = id;
-              refresh();
-            }
+          v-model="reading"
+          :attachments="attachments"
+          :can-add="
+            !activeRoom?.archived &&
+            selected.length < 8 &&
+            published.some(
+              (p) => p.id === reading?.paper && !selected.includes(p.id),
+            )
           "
-          @refresh="refresh"
-          @restore="activeRoom && modify(activeRoom, 'archive')"
-        />
+          :inspecting="inspector"
+          @add="(id) => (selected = [...selected, id])"
+          v-slot="{ covered }"
+        >
+          <Chat
+            :inert="covered"
+            :reading="reading"
+            @read="reading = $event"
+            :key="project + ':' + (session || 'draft-' + draft)"
+            :project="current"
+            :session="session"
+            :archived="!!activeRoom?.archived"
+            v-model:show="inspector"
+            :papers="papers"
+            :attachments="attachments"
+            v-model:selected="selected"
+            @opened="
+              (id) => {
+                session = id;
+                refresh();
+              }
+            "
+            @refresh="refresh"
+            @restore="activeRoom && modify(activeRoom, 'archive')"
+          />
+        </ReadingDesk>
         <Papers
           v-else-if="route.name === 'papers'"
           :key="project"
           :project="current"
           :papers="papers"
           @refresh="refresh"
-          @ask="
-            (ids) => {
-              selected = ids;
-              router.push('/chat');
-            }
-          "
+          @ask="ask"
         />
         <Lab
           v-else-if="route.name === 'lab'"
